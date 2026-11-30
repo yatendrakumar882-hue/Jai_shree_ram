@@ -248,23 +248,13 @@ def html_to_text(value):
 # MESSAGE BUILDER
 # =========================================================
 def add_opt_out_footer(body, is_html, sender_email):
-    """Provide a clear reply-based opt-out instruction.
-    Keep an up-to-date suppression list in Vercel's SUPPRESSED_EMAILS variable.
+    """Do not append a visible STOP paragraph to the message body.
+
+    A List-Unsubscribe mailto header is added by build_message. This is not
+    one-click unsubscribe: monitor the sender mailbox for unsubscribe requests
+    and add those addresses to SUPPRESSED_EMAILS before sending again.
     """
-    instruction = (
-        "If you no longer want to receive these emails, reply to this message "
-        "with STOP. We will remove your address from future sends."
-    )
-
-    if is_html:
-        footer = (
-            '<hr><p style="font-size:12px;color:#666;">'
-            + html.escape(instruction)
-            + "</p>"
-        )
-        return body.rstrip() + footer
-
-    return body.rstrip() + "\n\n---\n" + instruction
+    return body
 
 
 def build_message(gmail, sender_name, recipient, subject, body, is_html):
@@ -288,6 +278,10 @@ def build_message(gmail, sender_name, recipient, subject, body, is_html):
     message["From"] = formataddr((clean_header(sender_name, 120), gmail))
     message["To"] = recipient
     message["Reply-To"] = gmail
+    # Mail clients may expose this as an unsubscribe action.
+    # The sender mailbox must be monitored and opt-outs suppressed manually.
+    unsubscribe_subject = quote("unsubscribe")
+    message["List-Unsubscribe"] = f"<mailto:{gmail}?subject={unsubscribe_subject}>"
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid()
     return message
