@@ -397,20 +397,16 @@ textarea {
             </div>
 
             <div class="message-head">
-                <label for="body">Message body</label>
-                <div class="mode-buttons">
-                    <button type="button" class="mode-btn active"
-                            id="plainMode">Plain Text</button>
-                    <button type="button" class="mode-btn"
-                            id="htmlMode">HTML</button>
-                </div>
+                <label for="body">Message body (plain text only)</label>
             </div>
 
             <textarea id="body" name="body"
-                      placeholder="Write your message here..."
+                      placeholder="Write a clear, personal message here. Links and HTML are not allowed."
                       required></textarea>
 
-            <input type="hidden" id="is_html" name="is_html" value="">
+            <div class="field-help">
+                Plain text only. This app does not add links, HTML, tracking pixels, or automatic promotional footers. URLs and mailto links are blocked.
+            </div>
 
             <div class="field-help">
                 Placeholders: {{ '{{hi}}' }}, {{ '{{hello}}' }},
@@ -422,13 +418,6 @@ textarea {
                 <input type="checkbox" id="consent" name="consent" required>
                 <label for="consent">
                     I confirm these recipients agreed to receive this email.
-                </label>
-            </div>
-
-            <div class="check-row">
-                <input type="checkbox" id="commercial" name="commercial">
-                <label for="commercial">
-                    This is a promotional email; include opt-out information.
                 </label>
             </div>
 
@@ -550,7 +539,6 @@ const clearBtn = document.getElementById("clearBtn");
 const resultBox = document.getElementById("individualResults");
 const sendMessage = document.getElementById("sendMessage");
 
-let isHtml = false;
 let stopUiUpdates = false;
 let sending = false;
 
@@ -645,20 +633,6 @@ document.getElementById("togglePassword").addEventListener("click", () => {
     password.type = password.type === "password" ? "text" : "password";
 });
 
-document.getElementById("plainMode").addEventListener("click", () => {
-    isHtml = false;
-    document.getElementById("is_html").value = "";
-    document.getElementById("plainMode").classList.add("active");
-    document.getElementById("htmlMode").classList.remove("active");
-});
-
-document.getElementById("htmlMode").addEventListener("click", () => {
-    isHtml = true;
-    document.getElementById("is_html").value = "on";
-    document.getElementById("htmlMode").classList.add("active");
-    document.getElementById("plainMode").classList.remove("active");
-});
-
 stopBtn.addEventListener("click", () => {
     stopUiUpdates = true;
     stopBtn.disabled = true;
@@ -671,11 +645,6 @@ clearBtn.addEventListener("click", () => {
 
     form.reset();
     recipientsBox.value = "";
-    isHtml = false;
-    document.getElementById("is_html").value = "";
-
-    document.getElementById("plainMode").classList.add("active");
-    document.getElementById("htmlMode").classList.remove("active");
 
     accepted = 0;
     failed = 0;
@@ -763,7 +732,7 @@ form.addEventListener("submit", async event => {
     stopBtn.disabled = false;
     resultBox.textContent = "";
     document.getElementById("statusPill").textContent = "Connecting";
-    sendMessage.textContent = "Connecting to Gmail SMTP. Up to 2 emails will send simultaneously per batch. Keep this page open.";
+    sendMessage.textContent = "Connecting to Gmail SMTP. Up to 2 plain-text emails will send simultaneously per batch. Keep this page open.";
 
     try {
         const formData = new FormData(form);
