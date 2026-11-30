@@ -719,7 +719,7 @@ form.addEventListener("submit", async event => {
         sendMessage.textContent = "Maximum {{ max_recipients }} recipients per batch.";
         return;
     }
-    if (!confirm("Send to " + addresses.length + " recipients who agreed to receive these emails?")) return;
+    // No confirmation popup: start sending immediately after the Send button is clicked.
 
     sending = true;
     stopUiUpdates = false;
