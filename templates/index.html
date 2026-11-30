@@ -1,4 +1,4 @@
-
+<CodeBlock language="html" editable>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6,12 +6,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Gmail Email Sender</title>
 
-    <style>
+<style>
         * {
             box-sizing: border-box;
         }
 
-        body {
+body {
             margin: 0;
             padding: 25px 15px;
             background: #f3f5f9;
@@ -19,7 +19,7 @@
             font-family: Arial, sans-serif;
         }
 
-        .container {
+.container {
             max-width: 850px;
             margin: 0 auto;
             background: #fff;
@@ -28,26 +28,25 @@
             box-shadow: 0 5px 25px rgba(0,0,0,.07);
         }
 
-        h1 {
+h1 {
             margin-top: 0;
             font-size: 25px;
         }
 
-        .subtitle {
+.subtitle {
             color: #667085;
             line-height: 1.6;
             font-size: 14px;
         }
 
-        label {
+label {
             display: block;
             margin: 18px 0 7px;
             font-size: 14px;
             font-weight: 600;
         }
 
-        input,
-        textarea {
+input, textarea {
             width: 100%;
             padding: 12px;
             border: 1px solid #d0d5dd;
@@ -56,26 +55,25 @@
             outline: none;
         }
 
-        input:focus,
-        textarea:focus {
+input:focus, textarea:focus {
             border-color: #4677e8;
             box-shadow: 0 0 0 3px rgba(70,119,232,.1);
         }
 
-        textarea {
+textarea {
             min-height: 130px;
             resize: vertical;
             line-height: 1.5;
         }
 
-        .small {
+.small {
             font-size: 12px;
             color: #667085;
             margin-top: 6px;
             line-height: 1.5;
         }
 
-        .check-row {
+.check-row {
             display: flex;
             align-items: flex-start;
             gap: 10px;
@@ -84,24 +82,24 @@
             line-height: 1.5;
         }
 
-        .check-row input {
+.check-row input {
             width: auto;
             margin-top: 3px;
         }
 
-        .check-row label {
+.check-row label {
             margin: 0;
             font-weight: normal;
         }
 
-        .button-row {
+.button-row {
             display: flex;
             gap: 10px;
             flex-wrap: wrap;
             margin-top: 24px;
         }
 
-        button {
+button {
             border: 0;
             border-radius: 8px;
             padding: 13px 20px;
@@ -110,22 +108,22 @@
             font-weight: 600;
         }
 
-        .send-btn {
+.send-btn {
             background: #245fe5;
             color: white;
         }
 
-        .send-btn:disabled {
+.send-btn:disabled {
             opacity: .5;
             cursor: not-allowed;
         }
 
-        .logout-btn {
+.logout-btn {
             background: #eef1f5;
             color: #333;
         }
 
-        .notice {
+.notice {
             background: #fff8e8;
             border: 1px solid #f2d79a;
             color: #795b17;
@@ -136,7 +134,7 @@
             margin: 18px 0;
         }
 
-        .result {
+.result {
             margin-top: 22px;
             padding: 15px;
             border-radius: 8px;
@@ -148,15 +146,15 @@
             display: none;
         }
 
-        .success {
+.success {
             border-left: 4px solid #24945a;
         }
 
-        .error {
+.error {
             border-left: 4px solid #d04444;
         }
 
-        .progress-wrap {
+.progress-wrap {
             height: 9px;
             background: #e7eaf0;
             border-radius: 10px;
@@ -165,26 +163,26 @@
             display: none;
         }
 
-        .progress-bar {
+.progress-bar {
             width: 0%;
             height: 100%;
             background: #245fe5;
             transition: width .2s ease;
         }
 
-        .footer {
+.footer {
             color: #98a2b3;
             font-size: 12px;
             margin-top: 25px;
             text-align: center;
         }
 
-        @media(max-width: 600px) {
+@media(max-width: 600px) {
             .container {
                 padding: 20px 16px;
             }
 
-            h1 {
+h1 {
                 font-size: 21px;
             }
         }
@@ -196,27 +194,27 @@
 
     <h1>Gmail Email Sender</h1>
 
-    <p class="subtitle">
+<p class="subtitle">
         Send permission-based emails using your Gmail account.
         Review all recipient addresses before sending.
     </p>
 
-    <div class="notice">
+<div class="notice">
         <strong>Delivery notice:</strong>
         SMTP acceptance does not mean Inbox delivery.
         Gmail may deliver a message to Spam, defer it, or reject it.
-        This application does not bypass Gmail's spam filters.
+        This application does not bypass Gmail spam filters.
     </div>
 
     <form id="emailForm" method="POST" action="/send">
 
-        <input
+<input
             type="hidden"
             name="csrf_token"
             value="{{ csrf_token }}"
         >
 
-        <label for="sender_name">Sender Name</label>
+<label for="sender_name">Sender Name</label>
         <input
             type="text"
             id="sender_name"
@@ -226,7 +224,7 @@
             required
         >
 
-        <label for="sender_email">Gmail Address</label>
+<label for="sender_email">Gmail Address</label>
         <input
             type="email"
             id="sender_email"
@@ -235,7 +233,7 @@
             required
         >
 
-        <label for="app_password">Gmail App Password</label>
+<label for="app_password">Gmail App Password</label>
         <input
             type="password"
             id="app_password"
@@ -245,12 +243,12 @@
             required
         >
 
-        <div class="small">
+<div class="small">
             Use a Gmail App Password, not your normal Gmail password.
             Never share your App Password.
         </div>
 
-        <label for="subject">Email Subject</label>
+<label for="subject">Email Subject</label>
         <input
             type="text"
             id="subject"
@@ -260,20 +258,21 @@
             required
         >
 
-        <label for="recipients">Recipient Emails</label>
+<label for="recipients">Recipient Emails</label>
         <textarea
             id="recipients"
             name="recipients"
-            placeholder="client1@example.com&#10;client2@example.com"
+            placeholder="client1@example.com
+client2@example.com"
             required
         ></textarea>
 
-        <div class="small">
+<div class="small">
             Maximum {{ max_recipients }} recipients per batch.
             Separate addresses with commas or new lines.
         </div>
 
-        <label for="body">Email Message</label>
+<label for="body">Email Message</label>
         <textarea
             id="body"
             name="body"
@@ -285,7 +284,7 @@ Thank you."
             required
         ></textarea>
 
-        <div class="small">
+<div class="small">
             Supported placeholders:
             {{ '{{name}}' }},
             {{ '{{email}}' }},
@@ -295,7 +294,7 @@ Thank you."
             {{ '{{ref_code}}' }}
         </div>
 
-        <div class="check-row">
+<div class="check-row">
             <input
                 type="checkbox"
                 id="is_html"
@@ -306,7 +305,7 @@ Thank you."
             </label>
         </div>
 
-        <div class="check-row">
+<div class="check-row">
             <input
                 type="checkbox"
                 id="commercial"
@@ -318,7 +317,7 @@ Thank you."
             </label>
         </div>
 
-        <div class="check-row">
+<div class="check-row">
             <input
                 type="checkbox"
                 id="consent"
@@ -326,13 +325,12 @@ Thank you."
                 required
             >
             <label for="consent">
-                I confirm that these recipients have agreed to receive
-                these emails, the addresses are valid, and I will honor
-                unsubscribe requests and remove recipients who opt out.
+                I confirm that these recipients agreed to receive
+                these emails, and I will honor unsubscribe requests.
             </label>
         </div>
 
-        <div class="button-row">
+<div class="button-row">
             <button
                 type="submit"
                 class="send-btn"
@@ -344,27 +342,27 @@ Thank you."
 
     </form>
 
-    <div class="progress-wrap" id="progressWrap">
+<div class="progress-wrap" id="progressWrap">
         <div class="progress-bar" id="progressBar"></div>
     </div>
 
     <div class="result" id="result"></div>
 
-    <form method="POST" action="/logout">
+<form method="POST" action="/logout">
         <input
             type="hidden"
             name="csrf_token"
             value="{{ csrf_token }}"
         >
 
-        <div class="button-row">
+<div class="button-row">
             <button type="submit" class="logout-btn">
                 Logout
             </button>
         </div>
     </form>
 
-    <div class="footer">
+<div class="footer">
         Gmail SMTP Sender · Secure session · Permission-based sending
     </div>
 
@@ -380,27 +378,27 @@ const progressBar = document.getElementById("progressBar");
 form.addEventListener("submit", async function(event) {
     event.preventDefault();
 
-    if (!form.reportValidity()) {
+if (!form.reportValidity()) {
         return;
     }
 
-    const confirmed = confirm(
+if (!confirm(
         "Please confirm that all recipients agreed to receive these emails."
-    );
-
-    if (!confirmed) {
+    )) {
         return;
     }
 
-    sendBtn.disabled = true;
+sendBtn.disabled = true;
     sendBtn.textContent = "Sending...";
-    result.style.display = "block";
+
+result.style.display = "block";
     result.className = "result";
     result.textContent = "Connecting to Gmail SMTP...";
-    progressWrap.style.display = "block";
+
+progressWrap.style.display = "block";
     progressBar.style.width = "10%";
 
-    try {
+try {
         const response = await fetch("/send", {
             method: "POST",
             body: new FormData(form),
@@ -411,7 +409,7 @@ form.addEventListener("submit", async function(event) {
 
         progressBar.style.width = "100%";
 
-        if (!response.ok || !data.ok) {
+if (!response.ok || !data.ok) {
             result.className = "result error";
             result.textContent =
                 "ERROR\n\n" + (data.error || "Sending failed.");
@@ -420,46 +418,43 @@ form.addEventListener("submit", async function(event) {
 
         let output = "";
 
-        output += "SMTP SENDING REPORT\n";
+output += "SMTP SENDING REPORT\n";
         output += "-------------------\n";
         output += "SMTP accepted: " + data.sent_count + "\n";
         output += "Failed: " + data.failed_count + "\n";
         output += "Suppressed: " + data.suppressed_count + "\n\n";
 
-        output += "Accepted recipients:\n";
+output += "Accepted recipients:\n";
+        output += data.sent.length
+            ? data.sent.join("\n") + "\n"
+            : "None\n";
 
-        if (data.sent.length) {
-            output += data.sent.join("\n") + "\n";
-        } else {
-            output += "None\n";
-        }
-
-        if (data.failed.length) {
+if (data.failed.length) {
             output += "\nFailed recipients:\n";
 
-            data.failed.forEach(function(item) {
+data.failed.forEach(function(item) {
                 output += item.email + " — " + item.error + "\n";
             });
         }
 
-        if (data.stopped && data.stop_reason) {
+if (data.stopped && data.stop_reason) {
             output += "\nSENDING STOPPED:\n";
             output += data.stop_reason + "\n";
         }
 
-        output += "\nIMPORTANT:\n";
+output += "\nIMPORTANT:\n";
         output += data.message;
 
-        result.className = "result success";
+result.className = "result success";
         result.textContent = output;
 
-    } catch (error) {
+} catch (error) {
         result.className = "result error";
         result.textContent =
-            "Request failed. Check your Vercel function logs.\n" +
+            "Request failed. Check Vercel Runtime Logs.\n" +
             error.message;
 
-    } finally {
+} finally {
         sendBtn.disabled = false;
         sendBtn.textContent = "Send Emails";
     }
@@ -468,3 +463,4 @@ form.addEventListener("submit", async function(event) {
 
 </body>
 </html>
+</CodeBlock>
