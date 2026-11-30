@@ -12,6 +12,7 @@ from html.parser import HTMLParser
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formataddr, formatdate, make_msgid
+from urllib.parse import quote
 
 import bleach
 from flask import (
@@ -19,9 +20,9 @@ from flask import (
     session, jsonify, Response, stream_with_context
 )
 
-# ---------------------------------------------------------
-# App / logging
-# ---------------------------------------------------------
+# =========================================================
+# APP / LOGGING
+# =========================================================
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("secure_mail_console")
 
@@ -39,12 +40,12 @@ LOGIN_PASSWORD = os.environ.get("LOGIN_PASSWORD", "")
 
 CONFIG_ERRORS = []
 if len(SESSION_SECRET) < 32:
-    CONFIG_ERRORS.append("SESSION_SECRET must be at least 32 characters.")
+    CONFIG_ERRORS.append("SESSION_SECRET must contain at least 32 characters.")
 if not LOGIN_PASSWORD:
     CONFIG_ERRORS.append("LOGIN_PASSWORD is not configured.")
 
-# Do not use a random fallback as a production session key: sessions would
-# become invalid between serverless invocations.
+# If SESSION_SECRET is missing, routes are blocked by CONFIG_ERRORS.
+# The temporary value only prevents an import-time Flask crash.
 app.secret_key = SESSION_SECRET if len(SESSION_SECRET) >= 32 else secrets.token_urlsafe(48)
 app.config.update(
     SESSION_COOKIE_SECURE=True,
@@ -54,14 +55,31 @@ app.config.update(
     MAX_CONTENT_LENGTH=1_500_000,
 )
 
-# ---------------------------------------------------------
-# SMTP policy / limits
-# ---------------------------------------------------------
+# =========================================================
+# SMTP / SENDING POLICY
+# =========================================================
 SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 465
 SMTP_TIMEOUT = 20
 MAX_RECIPIENTS = 25
-SEND_DELAY_SECONDS = max(0.0, min(float(os.environ.get("SEND_DELAY_SECONDS", "0.7")), 10.0))
+
+# A modestly faster pace than the previous 1.5-second default.
+# Keep the 1-second floor to avoid aggressive bursts on a consumer Gmail account.
+try:
+    SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "1.2"))
+except (TypeError, ValueError):
+    SEND_DELAY_SECONDS = 1.2
+
+if not 1.0 <= SEND_DELAY_SECONDS <= 10.0:
+    SEND_DELAY_SECONDS = 1.2
+
+# Maintain this comma/newline-separated list in Vercel whenever someone opts out.
+# Vercel's local filesystem is ephemeral, so this must not be stored in a local file.
+SUPPRESSED_EMAILS = {
+    address.strip().lower()
+    for address in re.split(r"[,;\s]+", os.environ.get("SUPPRESSED_EMAILS", ""))
+    if address.strip()
+}
 
 EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
@@ -79,9 +97,9 @@ ALLOWED_HTML_ATTRIBUTES = {
     "th": ["colspan", "rowspan"],
 }
 
-# ---------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------
+# =========================================================
+# VALIDATION / SESSION HELPERS
+# =========================================================
 def valid_email(value):
     if not isinstance(value, str):
         return False
@@ -111,6 +129,12 @@ def csrf_valid(supplied):
     return bool(expected and supplied and secrets.compare_digest(str(expected), str(supplied)))
 
 
+def configuration_error():
+    if CONFIG_ERRORS:
+        return "Server configuration is incomplete: " + " ".join(CONFIG_ERRORS)
+    return None
+
+
 def json_error(message, status=400):
     return jsonify({"success": False, "message": message}), status
 
@@ -119,9 +143,20 @@ def ndjson(event):
     return json.dumps(event, ensure_ascii=False) + "\n"
 
 
+# =========================================================
+# RECIPIENT NORMALIZATION / PERSONALIZATION
+# =========================================================
 def normalize_recipient(item):
     if isinstance(item, str):
-        return {"email": item.strip().lower(), "name": "", "hi": "", "hello": "", "thanks": "", "ref_code": ""}
+        return {
+            "email": item.strip().lower(),
+            "name": "",
+            "hi": "",
+            "hello": "",
+            "thanks": "",
+            "ref_code": "",
+        }
+
     if not isinstance(item, dict):
         return None
 
@@ -139,16 +174,22 @@ def normalize_recipient(item):
 
 
 def clean_recipients(items):
-    result, seen = [], set()
+    recipients = []
+    seen = set()
+
     for item in items:
         recipient = normalize_recipient(item)
         if not recipient:
             continue
+
         address = recipient["email"]
-        if valid_email(address) and address not in seen:
-            seen.add(address)
-            result.append(recipient)
-    return result
+        if not valid_email(address) or address in seen:
+            continue
+
+        seen.add(address)
+        recipients.append(recipient)
+
+    return recipients
 
 
 def personalize(value, recipient, html_mode=False):
@@ -160,15 +201,20 @@ def personalize(value, recipient, html_mode=False):
         "{{email}}": recipient.get("email", ""),
         "{{ref_code}}": recipient.get("ref_code", ""),
     }
+
     result = str(value or "")
     for marker, replacement in replacements.items():
         replacement = str(replacement or "")
         if html_mode:
             replacement = html.escape(replacement)
         result = result.replace(marker, replacement)
+
     return result
 
 
+# =========================================================
+# HTML -> PLAIN TEXT
+# =========================================================
 class PlainTextExtractor(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -196,10 +242,35 @@ def html_to_text(value):
         return re.sub(r"<[^>]*>", "", value or "").strip()
 
 
+# =========================================================
+# MESSAGE BUILDER
+# =========================================================
+def add_opt_out_footer(body, is_html, sender_email):
+    """Provide a clear reply-based opt-out instruction.
+    Keep an up-to-date suppression list in Vercel's SUPPRESSED_EMAILS variable.
+    """
+    instruction = (
+        "If you no longer want to receive these emails, reply to this message "
+        "with STOP. We will remove your address from future sends."
+    )
+
+    if is_html:
+        footer = (
+            '<hr><p style="font-size:12px;color:#666;">'
+            + html.escape(instruction)
+            + "</p>"
+        )
+        return body.rstrip() + footer
+
+    return body.rstrip() + "\n\n---\n" + instruction
+
+
 def build_message(gmail, sender_name, recipient, subject, body, is_html):
+    body_with_footer = add_opt_out_footer(body, is_html, gmail)
+
     if is_html:
         safe_html = bleach.clean(
-            body,
+            body_with_footer,
             tags=ALLOWED_HTML_TAGS,
             attributes=ALLOWED_HTML_ATTRIBUTES,
             protocols={"http", "https", "mailto"},
@@ -209,42 +280,54 @@ def build_message(gmail, sender_name, recipient, subject, body, is_html):
         message.attach(MIMEText(html_to_text(safe_html), "plain", "utf-8"))
         message.attach(MIMEText(safe_html, "html", "utf-8"))
     else:
-        message = MIMEText(body, "plain", "utf-8")
+        message = MIMEText(body_with_footer, "plain", "utf-8")
 
-    message["Subject"] = clean_header(subject)
+    message["Subject"] = clean_header(subject, 250)
     message["From"] = formataddr((clean_header(sender_name, 120), gmail))
     message["To"] = recipient
+    message["Reply-To"] = gmail
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid()
     return message
 
 
-def configuration_error():
-    if CONFIG_ERRORS:
-        return "Server configuration is incomplete: " + " ".join(CONFIG_ERRORS)
-    return None
-
-
-# ---------------------------------------------------------
-# Login / logout
-# ---------------------------------------------------------
+# =========================================================
+# LOGIN / LOGOUT
+# =========================================================
 @app.route("/login", methods=["GET", "POST"])
 def login():
     config_message = configuration_error()
+
     if request.method == "GET":
         if is_logged_in() and not config_message:
             return redirect(url_for("home"))
-        return render_template("login.html", error=config_message, csrf_token=csrf_token()), (503 if config_message else 200)
+        return render_template(
+            "login.html",
+            error=config_message,
+            csrf_token=csrf_token(),
+        ), (503 if config_message else 200)
 
     if config_message:
-        return render_template("login.html", error=config_message, csrf_token=csrf_token()), 503
+        return render_template(
+            "login.html",
+            error=config_message,
+            csrf_token=csrf_token(),
+        ), 503
 
     if not csrf_valid(request.form.get("csrf_token", "")):
-        return render_template("login.html", error="Session expired. Refresh the page and try again.", csrf_token=csrf_token()), 400
+        return render_template(
+            "login.html",
+            error="Session expired. Refresh the page and try again.",
+            csrf_token=csrf_token(),
+        ), 400
 
     password = request.form.get("password", "")
     if not secrets.compare_digest(str(password), str(LOGIN_PASSWORD)):
-        return render_template("login.html", error="Incorrect workspace password.", csrf_token=csrf_token()), 401
+        return render_template(
+            "login.html",
+            error="Incorrect workspace password.",
+            csrf_token=csrf_token(),
+        ), 401
 
     session.clear()
     session.permanent = True
@@ -257,32 +340,42 @@ def login():
 def logout():
     if not csrf_valid(request.form.get("csrf_token", "")):
         return "Invalid security token. Refresh and try again.", 403
+
     session.clear()
     return redirect(url_for("login"))
 
 
-# ---------------------------------------------------------
-# Dashboard
-# ---------------------------------------------------------
+# =========================================================
+# DASHBOARD
+# =========================================================
 @app.route("/")
 def home():
     if not is_logged_in():
         return redirect(url_for("login"))
+
     message = configuration_error()
     if message:
         return message, 503
-    return render_template("index.html", csrf_token=csrf_token(), max_recipients=MAX_RECIPIENTS)
+
+    return render_template(
+        "index.html",
+        csrf_token=csrf_token(),
+        max_recipients=MAX_RECIPIENTS,
+    )
 
 
-# ---------------------------------------------------------
-# Send batch (one authenticated SMTP connection, sequential sends)
-# ---------------------------------------------------------
+# =========================================================
+# BATCH SENDING
+# =========================================================
 @app.route("/send-batch", methods=["POST"])
 def send_batch():
     if not is_logged_in():
-        return json_error("Your session has expired. Please sign in again.", 401)
-    if configuration_error():
-        return json_error(configuration_error(), 503)
+        return json_error("Your login session expired. Please sign in again.", 401)
+
+    config_message = configuration_error()
+    if config_message:
+        return json_error(config_message, 503)
+
     if not csrf_valid(request.headers.get("X-CSRF-Token", "")):
         return json_error("Security token expired. Refresh the page and try again.", 403)
 
@@ -296,119 +389,218 @@ def send_batch():
     subject = clean_header(data.get("subject", ""), 250)
     body = str(data.get("body", ""))
     is_html = data.get("is_html") is True
-    consent = data.get("consent_confirmed") is True
+    consent_confirmed = data.get("consent_confirmed") is True
     recipient_input = data.get("recipients", [])
 
     if not sender_name:
-        return json_error("Enter a sender name.")
+        return json_error("Enter Sender Name.")
     if not valid_email(gmail) or not gmail.endswith("@gmail.com"):
         return json_error("Enter a valid @gmail.com sender address.")
     if not app_password:
         return json_error("Enter your Gmail App Password.")
     if not subject:
-        return json_error("Enter an email subject.")
+        return json_error("Enter Email Subject.")
     if not body.strip():
-        return json_error("Enter the message body.")
+        return json_error("Enter Message Body.")
     if len(body) > 100_000:
         return json_error("Message body is too large.")
-    if not consent:
-        return json_error("Confirm that every recipient has agreed to receive this email.")
+    if not consent_confirmed:
+        return json_error("Confirm that every recipient has explicitly agreed to receive this email.")
     if not isinstance(recipient_input, list):
         return json_error("Recipient list is invalid.")
 
     recipients = clean_recipients(recipient_input)
     if not recipients:
-        return json_error("No valid recipient addresses were found.")
+        return json_error("No valid recipient email addresses found.")
     if len(recipients) > MAX_RECIPIENTS:
-        return json_error(f"Maximum {MAX_RECIPIENTS} unique recipients per batch.")
+        return json_error(f"Maximum {MAX_RECIPIENTS} recipients per batch.")
+
+    blocked = sorted({
+        item["email"] for item in recipients
+        if item["email"] in SUPPRESSED_EMAILS
+    })
+    if blocked:
+        return json_error(
+            "This batch contains opted-out addresses. Remove them before sending: "
+            + ", ".join(blocked),
+            400,
+        )
 
     @stream_with_context
     def generate():
         total = len(recipients)
-        sent = failed = 0
-        yield ndjson({"type": "start", "total": total, "sent": 0, "failed": 0, "remaining": total})
+        sent = 0
+        failed = 0
+
+        yield ndjson({
+            "type": "start",
+            "total": total,
+            "sent": 0,
+            "failed": 0,
+            "remaining": total,
+        })
 
         server = None
         try:
             context = ssl.create_default_context()
-            server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=context, timeout=SMTP_TIMEOUT)
+            server = smtplib.SMTP_SSL(
+                SMTP_HOST,
+                SMTP_PORT,
+                context=context,
+                timeout=SMTP_TIMEOUT,
+            )
             server.ehlo()
             server.login(gmail, app_password)
+
         except smtplib.SMTPAuthenticationError:
-            logger.warning("Gmail SMTP authentication failed for configured sender")
+            logger.warning("Gmail SMTP authentication failed.")
             for item in recipients:
                 failed += 1
                 yield ndjson({
-                    "type": "progress", "email": item["email"], "result": "failed",
-                    "error": "Gmail authentication failed. Check that 2-Step Verification and the App Password are configured correctly.",
-                    "total": total, "sent": sent, "failed": failed, "remaining": total - sent - failed
+                    "type": "progress",
+                    "email": item["email"],
+                    "result": "failed",
+                    "error": "Gmail authentication failed. Check 2-Step Verification and the App Password.",
+                    "total": total,
+                    "sent": sent,
+                    "failed": failed,
+                    "remaining": total - sent - failed,
                 })
-            yield ndjson({"type": "complete", "total": total, "sent": sent, "failed": failed, "remaining": 0})
+            yield ndjson({
+                "type": "complete",
+                "total": total,
+                "sent": sent,
+                "failed": failed,
+                "remaining": 0,
+            })
             return
+
         except (smtplib.SMTPException, OSError, TimeoutError):
-            logger.exception("Could not establish Gmail SMTP connection")
+            logger.exception("Could not establish Gmail SMTP connection.")
             for item in recipients:
                 failed += 1
                 yield ndjson({
-                    "type": "progress", "email": item["email"], "result": "failed",
-                    "error": "Could not connect to Gmail SMTP. Check network access and try again later.",
-                    "total": total, "sent": sent, "failed": failed, "remaining": total - sent - failed
+                    "type": "progress",
+                    "email": item["email"],
+                    "result": "failed",
+                    "error": "Could not connect to Gmail SMTP. Check network access and try later.",
+                    "total": total,
+                    "sent": sent,
+                    "failed": failed,
+                    "remaining": total - sent - failed,
                 })
-            yield ndjson({"type": "complete", "total": total, "sent": sent, "failed": failed, "remaining": 0})
+            yield ndjson({
+                "type": "complete",
+                "total": total,
+                "sent": sent,
+                "failed": failed,
+                "remaining": 0,
+            })
             return
 
         try:
             for index, item in enumerate(recipients):
                 address = item["email"]
                 yield ndjson({"type": "recipient", "email": address})
+
                 try:
                     personalized_subject = personalize(subject, item)
                     personalized_body = personalize(body, item, html_mode=is_html)
                     message = build_message(
-                        gmail, sender_name, address,
-                        personalized_subject, personalized_body, is_html
+                        gmail=gmail,
+                        sender_name=sender_name,
+                        recipient=address,
+                        subject=personalized_subject,
+                        body=personalized_body,
+                        is_html=is_html,
                     )
-                    refused = server.sendmail(gmail, [address], message.as_string())
+
+                    refused = server.sendmail(
+                        gmail,
+                        [address],
+                        message.as_string(),
+                    )
+
                     if refused:
                         raise smtplib.SMTPRecipientsRefused(refused)
+
                     sent += 1
-                    result, error = "sent", None
+                    result = "sent"
+                    error_message = None
+
                 except smtplib.SMTPRecipientsRefused:
                     failed += 1
-                    result, error = "failed", "Gmail refused this recipient address."
+                    result = "failed"
+                    error_message = "Gmail refused this recipient address."
+
                 except smtplib.SMTPDataError as exc:
                     failed += 1
-                    result, error = "failed", f"Gmail rejected the message (SMTP {exc.smtp_code})."
-                except (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError, OSError, TimeoutError):
+                    result = "failed"
+                    error_message = f"Gmail rejected the message (SMTP {exc.smtp_code})."
+
+                except (
+                    smtplib.SMTPServerDisconnected,
+                    smtplib.SMTPConnectError,
+                    OSError,
+                    TimeoutError,
+                ):
                     failed += 1
-                    result, error = "failed", "SMTP connection was interrupted. Remaining messages were not attempted."
+                    result = "failed"
+                    error_message = (
+                        "SMTP connection was interrupted. Remaining messages "
+                        "were not attempted; check Gmail Sent before retrying."
+                    )
+
                     yield ndjson({
-                        "type": "progress", "email": address, "result": result, "error": error,
-                        "total": total, "sent": sent, "failed": failed, "remaining": total - sent - failed
+                        "type": "progress",
+                        "email": address,
+                        "result": result,
+                        "error": error_message,
+                        "total": total,
+                        "sent": sent,
+                        "failed": failed,
+                        "remaining": total - sent - failed,
                     })
-                    # Do not blindly retry: the SMTP outcome can be uncertain.
+
                     for remaining_item in recipients[index + 1:]:
                         failed += 1
                         yield ndjson({
-                            "type": "progress", "email": remaining_item["email"], "result": "failed",
+                            "type": "progress",
+                            "email": remaining_item["email"],
+                            "result": "failed",
                             "error": "Not attempted because the SMTP connection was interrupted.",
-                            "total": total, "sent": sent, "failed": failed, "remaining": total - sent - failed
+                            "total": total,
+                            "sent": sent,
+                            "failed": failed,
+                            "remaining": total - sent - failed,
                         })
                     break
+
                 except smtplib.SMTPException:
                     failed += 1
-                    result, error = "failed", "Gmail SMTP returned an error. Check the account and recipient before retrying."
+                    result = "failed"
+                    error_message = "Gmail SMTP returned an error. Check the account and recipient."
+
                 except Exception:
                     failed += 1
-                    logger.exception("Unexpected error while preparing/sending one message")
-                    result, error = "failed", "Unexpected sending error."
+                    logger.exception("Unexpected error while sending to %s", address)
+                    result = "failed"
+                    error_message = "Unexpected sending error."
 
                 yield ndjson({
-                    "type": "progress", "email": address, "result": result, "error": error,
-                    "total": total, "sent": sent, "failed": failed, "remaining": total - sent - failed
+                    "type": "progress",
+                    "email": address,
+                    "result": result,
+                    "error": error_message,
+                    "total": total,
+                    "sent": sent,
+                    "failed": failed,
+                    "remaining": total - sent - failed,
                 })
+
                 if index < total - 1 and SEND_DELAY_SECONDS:
                     time.sleep(SEND_DELAY_SECONDS)
+
         finally:
             if server is not None:
                 try:
@@ -420,12 +612,22 @@ def send_batch():
                         pass
 
         yield ndjson({
-            "type": "complete", "success": failed == 0, "total": total,
-            "sent": sent, "failed": failed, "remaining": total - sent - failed,
-            "delivery_note": "SMTP accepted means Gmail accepted the message for processing; it does not confirm Inbox placement."
+            "type": "complete",
+            "success": failed == 0,
+            "total": total,
+            "sent": sent,
+            "failed": failed,
+            "remaining": total - sent - failed,
+            "delivery_note": (
+                "SMTP accepted means Gmail accepted the message for processing. "
+                "It does not confirm Inbox placement."
+            ),
         })
 
-    response = Response(generate(), content_type="application/x-ndjson; charset=utf-8")
+    response = Response(
+        generate(),
+        content_type="application/x-ndjson; charset=utf-8",
+    )
     response.headers["Cache-Control"] = "no-cache, no-store, no-transform"
     response.headers["X-Accel-Buffering"] = "no"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -433,6 +635,9 @@ def send_batch():
     return response
 
 
+# =========================================================
+# HEALTH / ERRORS
+# =========================================================
 @app.route("/health")
 def health():
     return jsonify({
@@ -441,6 +646,7 @@ def health():
         "smtp_host": SMTP_HOST,
         "max_recipients": MAX_RECIPIENTS,
         "send_delay_seconds": SEND_DELAY_SECONDS,
+        "suppression_list_count": len(SUPPRESSED_EMAILS),
         "configuration_ok": not CONFIG_ERRORS,
     })
 
@@ -453,7 +659,10 @@ def request_too_large(_error):
 @app.errorhandler(500)
 def internal_server_error(error):
     logger.exception("Internal server error: %s", error)
-    return jsonify({"success": False, "message": "Internal server error. Check Vercel Runtime Logs."}), 500
+    return jsonify({
+        "success": False,
+        "message": "Internal server error. Check Vercel Runtime Logs.",
+    }), 500
 
 
 if __name__ == "__main__":
