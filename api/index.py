@@ -61,7 +61,7 @@ SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 465
 SMTP_TIMEOUT = 20
 MAX_RECIPIENTS = 25
-SEND_DELAY_SECONDS = max(0.0, min(float(os.environ.get("SEND_DELAY_SECONDS", "1.2")), 10.0))
+SEND_DELAY_SECONDS = max(0.0, min(float(os.environ.get("SEND_DELAY_SECONDS", "0.7")), 10.0))
 
 EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
