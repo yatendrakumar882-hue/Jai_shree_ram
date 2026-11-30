@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>Secure Mail Console</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="eyebrow">MAIL OPERATIONS</span>
+    <h1>Secure Mail Console</h1>
+  </div>
+  <form method="post" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="logout" type="submit">Log out</button>
+  </form>
+</header>
+
+<main class="layout">
+  <section class="panel">
+    <div class="panel-head">
+      <div><span class="eyebrow">MESSAGE BUILDER</span><h2>Compose email</h2></div>
+      <span class="pill">Gmail SMTP</span>
+    </div>
+
+    <div class="form-grid">
+      <label>Sender name<input id="senderName" maxlength="120" placeholder="Your name or business"></label>
+      <label>Your Gmail<input id="gmail" type="email" autocomplete="email" placeholder="you@gmail.com"></label>
+      <label>Gmail App Password
+        <div class="password-row"><input id="appPassword" type="password" autocomplete="off" placeholder="16-character App Password"><button id="togglePassword" type="button" class="eye" aria-label="Show password">Show</button></div>
+      </label>
+      <label>Email subject<input id="subject" maxlength="250" placeholder="Email subject"></label>
+    </div>
+
+    <div class="field-head">
+      <label for="messageBody">Message body</label>
+      <div class="mode-buttons">
+        <button type="button" id="plainButton" class="mode active">Plain text</button>
+        <button type="button" id="htmlButton" class="mode">HTML</button>
+      </div>
+    </div>
+    <textarea id="messageBody" rows="10" placeholder="Write your message here..."></textarea>
+    <p class="hint">Personalization: &#123;&#123;hi&#125;&#125;, &#123;&#123;hello&#125;&#125;, &#123;&#123;thanks&#125;&#125;, &#123;&#123;name&#125;&#125;, &#123;&#123;email&#125;&#125;, &#123;&#123;ref_code&#125;&#125;. Names and other recipient fields are blank unless supplied by the recipient data.</p>
+
+    <label class="consent"><input type="checkbox" id="consent"><span>I confirm that every recipient has explicitly agreed to receive this email.</span></label>
+    <p class="hint">Send only relevant messages to people who opted in. Include a clear way for recipients to stop future messages where applicable.</p>
+
+    <div class="actions">
+      <button class="btn primary" id="sendButton" type="button">➤ Send batch</button>
+      <button class="btn secondary" id="stopButton" type="button" disabled>Stop updates</button>
+      <button class="btn ghost" id="clearButton" type="button">Clear</button>
+    </div>
+    <div class="status" id="status" role="status" aria-live="polite">Ready. Add recipients and compose your message.</div>
+  </section>
+
+  <aside class="side-column">
+    <section class="panel">
+      <div class="panel-head"><div><h2>Recipients</h2><p class="hint">Paste addresses separated by commas, spaces, or new lines.</p></div><span class="pill" id="recipientCount">0 found</span></div>
+      <textarea id="recipients" rows="7" placeholder="person@example.com&#10;another@example.com"></textarea>
+      <p class="hint">Maximum {{ max_recipients }} unique, valid addresses per batch.</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><div><span class="eyebrow">LIVE STATUS</span><h2>Progress monitor</h2></div><span class="pill" id="statePill">Ready</span></div>
+      <div class="stats">
+        <div class="stat"><span>Total</span><strong id="totalCount">0</strong></div>
+        <div class="stat"><span>SMTP accepted</span><strong class="green" id="sentCount">0</strong></div>
+        <div class="stat"><span>Failed</span><strong class="red" id="failedCount">0</strong></div>
+        <div class="stat"><span>Remaining</span><strong class="orange" id="remainingCount">0</strong></div>
+      </div>
+      <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+      <h3>Individual recipient status</h3>
+      <div class="log" id="activityLog"><p class="empty">Results will appear here.</p></div>
+      <p class="footnote">SMTP accepted is not proof of Inbox placement or reading. If the connection ends unexpectedly, check Gmail Sent before retrying to avoid duplicate messages.</p>
+    </section>
+  </aside>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+let isHTML = false, sending = false, controller = null, completed = false;
+let rows = new Map();
+let counts = {total:0, sent:0, failed:0, remaining:0};
+
+function status(message, type="") {
+  $("status").textContent = message;
+  $("status").className = "status " + type;
+}
+function validEmail(value) {
+  return /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
+}
+function recipients() {
+  const out = [], seen = new Set();
+  for (const part of $("recipients").value.split(/[\s,;]+/)) {
+    const email = part.trim().toLowerCase();
+    if (email && validEmail(email) && !seen.has(email)) { seen.add(email); out.push(email); }
+  }
+  return out;
+}
+function updateRecipientCount() {
+  const list = recipients();
+  $("recipientCount").textContent = list.length + " found";
+  if (!sending) {
+    $("totalCount").textContent = list.length;
+    $("remainingCount").textContent = list.length;
+  }
+}
+function setMode(htmlMode) {
+  isHTML = htmlMode;
+  $("plainButton").classList.toggle("active", !htmlMode);
+  $("htmlButton").classList.toggle("active", htmlMode);
+}
+function setCounts(data) {
+  counts.total = Number(data.total ?? counts.total);
+  counts.sent = Number(data.sent ?? counts.sent);
+  counts.failed = Number(data.failed ?? counts.failed);
+  counts.remaining = Number(data.remaining ?? Math.max(0, counts.total-counts.sent-counts.failed));
+  $("totalCount").textContent = counts.total;
+  $("sentCount").textContent = counts.sent;
+  $("failedCount").textContent = counts.failed;
+  $("remainingCount").textContent = counts.remaining;
+  const done = counts.sent + counts.failed;
+  $("progressBar").style.width = (counts.total ? Math.round(done/counts.total*100) : 0) + "%";
+}
+function addRow(email, label="Queued") {
+  if (rows.has(email)) return rows.get(email);
+  const row = document.createElement("p");
+  const address = document.createElement("span");
+  address.textContent = email + " — ";
+  const badge = document.createElement("strong");
+  badge.textContent = label;
+  row.append(address, badge);
+  $("activityLog").prepend(row);
+  const item = {row, badge};
+  rows.set(email, item);
+  return item;
+}
+function setRow(email, result, error="") {
+  const item = rows.get(email) || addRow(email);
+  if (result === "sent") {
+    item.badge.textContent = "SMTP accepted";
+    item.badge.className = "success";
+  } else if (result === "failed") {
+    item.badge.textContent = "Failed";
+    item.badge.className = "failure";
+    item.badge.title = error;
+  } else {
+    item.badge.textContent = "Sending";
+  }
+}
+function resetProgress() {
+  rows.clear();
+  $("activityLog").replaceChildren();
+  const p = document.createElement("p");
+  p.className = "empty"; p.textContent = "Results will appear here.";
+  $("activityLog").append(p);
+  counts = {total:0, sent:0, failed:0, remaining:0};
+  setCounts(counts);
+}
+function setSending(active) {
+  sending = active;
+  $("sendButton").disabled = active;
+  $("stopButton").disabled = !active;
+  $("statePill").textContent = active ? "Sending" : (completed ? "Complete" : "Ready");
+}
+function handleEvent(event) {
+  if (event.type === "start") {
+    setCounts(event); status("Sending started. Waiting for Gmail SMTP results...");
+  } else if (event.type === "recipient") {
+    addRow(event.email, "Sending");
+  } else if (event.type === "progress") {
+    setRow(event.email, event.result, event.error || "");
+    setCounts(event);
+    status(event.result === "sent" ? "Gmail SMTP accepted: " + event.email : "Failed: " + event.email,
+      event.result === "sent" ? "success" : "error");
+  } else if (event.type === "complete") {
+    completed = true; setCounts(event);
+    $("statePill").textContent = "Complete";
+    status("Finished. SMTP accepted: " + event.sent + "; failed: " + event.failed + ". Inbox placement is not confirmed.",
+      event.failed ? "error" : "success");
+  }
+}
+async function readStream(response) {
+  if (!response.body) throw new Error("Streaming response is unavailable.");
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream:true});
+    const lines = buffer.split("\n"); buffer = lines.pop() || "";
+    for (const line of lines) if (line.trim()) handleEvent(JSON.parse(line));
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) handleEvent(JSON.parse(buffer));
+}
+async function sendBatch() {
+  if (sending) return;
+  const senderName = $("senderName").value.trim();
+  const gmail = $("gmail").value.trim().toLowerCase();
+  const appPassword = $("appPassword").value.replace(/\s+/g, "");
+  const subject = $("subject").value.trim();
+  const body = $("messageBody").value;
+  const list = recipients();
+
+  if (!senderName) return status("Enter sender name.", "error");
+  if (!validEmail(gmail) || !gmail.endsWith("@gmail.com")) return status("Enter a valid @gmail.com address.", "error");
+  if (!appPassword) return status("Enter your Gmail App Password.", "error");
+  if (!subject) return status("Enter an email subject.", "error");
+  if (!body.trim()) return status("Enter a message body.", "error");
+  if (!$("consent").checked) return status("Confirm recipient consent before sending.", "error");
+  if (!list.length) return status("Enter at least one valid recipient.", "error");
+  if (list.length > {{ max_recipients }}) return status("Maximum {{ max_recipients }} recipients per batch.", "error");
+
+  resetProgress(); completed = false; setSending(true);
+  setCounts({total:list.length, sent:0, failed:0, remaining:list.length});
+  list.forEach(email => addRow(email));
+  controller = new AbortController();
+
+  try {
+    const response = await fetch("/send-batch", {
+      method:"POST", credentials:"same-origin",
+      headers:{"Content-Type":"application/json", "X-CSRF-Token":csrfToken},
+      signal:controller.signal,
+      body:JSON.stringify({
+        sender_name:senderName, gmail, app_password:appPassword, subject,
+        body, is_html:isHTML, recipients:list, consent_confirmed:$("consent").checked
+      })
+    });
+    if (!response.ok) {
+      let message = "Sending request failed.";
+      try { const data = await response.json(); message = data.message || message; } catch (_) {}
+      throw new Error(message);
+    }
+    await readStream(response);
+    if (!completed) {
+      status("Connection ended before final confirmation. Check Gmail Sent and recipient statuses before retrying.", "error");
+      $("statePill").textContent = "Unconfirmed";
+    }
+  } catch (error) {
+    if (error.name === "AbortError") {
+      status("Stopped receiving updates. Some emails may already have been sent. Check Gmail Sent before retrying.", "error");
+      $("statePill").textContent = "Unconfirmed";
+    } else {
+      status(error.message || "Sending failed.", "error");
+      $("statePill").textContent = "Error";
+    }
+  } finally {
+    setSending(false); controller = null;
+  }
+}
+$("togglePassword").addEventListener("click", () => {
+  const field = $("appPassword"), show = field.type === "password";
+  field.type = show ? "text" : "password";
+  $("togglePassword").textContent = show ? "Hide" : "Show";
+});
+$("plainButton").addEventListener("click", () => setMode(false));
+$("htmlButton").addEventListener("click", () => setMode(true));
+$("recipients").addEventListener("input", updateRecipientCount);
+$("sendButton").addEventListener("click", sendBatch);
+$("stopButton").addEventListener("click", () => {
+  if (controller) controller.abort();
+});
+$("clearButton").addEventListener("click", () => {
+  if (sending) return status("Wait until the current request ends.", "error");
+  ["senderName","gmail","appPassword","subject","messageBody","recipients"].forEach(id => $(id).value = "");
+  $("consent").checked = false; setMode(false); resetProgress(); updateRecipientCount();
+  completed = false; $("statePill").textContent = "Ready"; status("Ready. Add recipients and compose your message.");
+});
+updateRecipientCount();
+</script>
+</body>
+</html>
