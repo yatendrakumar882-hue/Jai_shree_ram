@@ -63,15 +63,15 @@ SMTP_PORT = 465
 SMTP_TIMEOUT = 20
 MAX_RECIPIENTS = 25
 
-# A modestly faster pace than the previous 0.7-second default.
-# Keep the 0.6-second floor to avoid aggressive bursts on a consumer Gmail account.
+# A modestly faster pace than the previous 0.4-second default.
+# Keep the 0.4-second floor to avoid aggressive bursts on a consumer Gmail account.
 try:
-    SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "0.7"))
+    SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "0.4"))
 except (TypeError, ValueError):
-    SEND_DELAY_SECONDS = 0.7
+    SEND_DELAY_SECONDS = 0.4
 
-if not 0.6 <= SEND_DELAY_SECONDS <= 10.0:
-    SEND_DELAY_SECONDS = 0.7
+if not 0.6 <= SEND_DELAY_SECONDS <= 4.0:
+    SEND_DELAY_SECONDS = 0.4
 
 # Maintain this comma/newline-separated list in Vercel whenever someone opts out.
 # Vercel's local filesystem is ephemeral, so this must not be stored in a local file.
