@@ -2,6 +2,7 @@
 import os
 import re
 import ssl
+import json
 import time
 import secrets
 import smtplib
@@ -19,8 +20,10 @@ from flask import (
     url_for,
     session,
     jsonify,
+    Response,
     render_template,
     render_template_string,
+    stream_with_context,
 )
 
 # ==================================================
@@ -30,10 +33,7 @@ from flask import (
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE_DIR = os.path.join(BASE_DIR, "templates")
 
-app = Flask(
-    __name__,
-    template_folder=TEMPLATE_DIR,
-)
+app = Flask(__name__, template_folder=TEMPLATE_DIR)
 
 # ==================================================
 # CONFIGURATION
@@ -51,7 +51,7 @@ try:
     SEND_DELAY_SECONDS = float(
         os.getenv("SEND_DELAY_SECONDS", "2.0")
     )
-except (ValueError, TypeError):
+except (TypeError, ValueError):
     SEND_DELAY_SECONDS = 2.0
 
 SEND_DELAY_SECONDS = max(
@@ -74,8 +74,6 @@ if not LOGIN_PASSWORD:
         "LOGIN_PASSWORD is missing"
     )
 
-# Do not generate a random secret on every request.
-# Set SESSION_SECRET in Vercel environment variables.
 app.secret_key = (
     SESSION_SECRET
     if len(SESSION_SECRET) >= 32
@@ -91,12 +89,7 @@ app.config.update(
 )
 
 logging.basicConfig(level=logging.INFO)
-
 logger = logging.getLogger(__name__)
-
-# ==================================================
-# SUPPRESSION LIST
-# ==================================================
 
 SUPPRESSED_EMAILS = {
     item.strip().lower()
@@ -107,36 +100,22 @@ SUPPRESSED_EMAILS = {
     if item.strip()
 }
 
-# ==================================================
-# EMAIL VALIDATION
-# ==================================================
-
 EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
 )
 
 
-def valid_email(value):
-    value = (value or "").strip()
+# ==================================================
+# JSON STREAM HELPER
+# ==================================================
 
-    if len(value) > 254:
-        return False
+def stream_event(event_type, **data):
+    payload = {
+        "type": event_type,
+        **data
+    }
 
-    return bool(EMAIL_RE.fullmatch(value))
-
-
-def parse_recipients(raw):
-    recipients = []
-    seen = set()
-
-    for item in re.split(r"[,;\s]+", raw or ""):
-        address = item.strip().lower()
-
-        if address and address not in seen:
-            seen.add(address)
-            recipients.append(address)
-
-    return recipients
+    return json.dumps(payload, ensure_ascii=False) + "\n"
 
 
 # ==================================================
@@ -158,150 +137,49 @@ def verify_csrf():
     submitted = request.form.get("csrf_token", "")
     expected = session.get("csrf_token", "")
 
-    if not submitted or not expected:
-        return False
-
-    return secrets.compare_digest(
-        submitted,
-        expected
+    return bool(
+        submitted
+        and expected
+        and secrets.compare_digest(submitted, expected)
     )
 
 
 def config_error_response():
     return jsonify({
         "ok": False,
-        "error": (
-            "Server configuration incomplete: "
-            + "; ".join(CONFIG_ERRORS)
-        )
+        "error": "Server configuration incomplete: "
+                 + "; ".join(CONFIG_ERRORS)
     }), 503
 
 
 # ==================================================
-# LOGIN HTML
+# EMAIL HELPERS
 # ==================================================
 
-LOGIN_HTML = """
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Secure Mail Console Login</title>
+def valid_email(value):
+    value = (value or "").strip()
 
-<style>
-* {
-    box-sizing: border-box;
-}
-
-body {
-    margin: 0;
-    background: #f1f4fb;
-    font-family: Arial, sans-serif;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 100vh;
-    padding: 20px;
-}
-
-.card {
-    background: white;
-    padding: 30px;
-    border-radius: 14px;
-    width: 100%;
-    max-width: 380px;
-    box-shadow: 0 8px 25px rgba(0,0,0,.08);
-}
-
-h2 {
-    margin-top: 0;
-    color: #102044;
-}
-
-p {
-    color: #7483a1;
-    font-size: 13px;
-}
-
-input {
-    width: 100%;
-    padding: 13px;
-    margin-top: 14px;
-    border: 1px solid #dce4f2;
-    border-radius: 8px;
-    font-size: 14px;
-}
-
-button {
-    width: 100%;
-    padding: 13px;
-    margin-top: 14px;
-    border: 0;
-    border-radius: 8px;
-    background: #3457e5;
-    color: white;
-    font-weight: bold;
-    cursor: pointer;
-}
-
-.error {
-    background: #fff0f0;
-    color: #b42318;
-    padding: 10px;
-    border-radius: 8px;
-    font-size: 12px;
-}
-</style>
-</head>
-
-<body>
-
-<div class="card">
-
-    <h2>Secure Mail Console</h2>
-
-    <p>Sign in to continue.</p>
-
-    {% for message in messages %}
-        <div class="error">{{ message }}</div>
-    {% endfor %}
-
-    <form method="POST" action="/login">
-
-        <input
-            type="hidden"
-            name="csrf_token"
-            value="{{ csrf }}"
-        >
-
-        <input
-            type="password"
-            name="password"
-            placeholder="Dashboard password"
-            autocomplete="current-password"
-            required
-        >
-
-        <button type="submit">
-            Log in
-        </button>
-
-    </form>
-
-</div>
-
-</body>
-</html>
-"""
+    return (
+        len(value) <= 254
+        and bool(EMAIL_RE.fullmatch(value))
+    )
 
 
-# ==================================================
-# PERSONALIZATION
-# ==================================================
+def parse_recipients(raw):
+    output = []
+    seen = set()
+
+    for item in re.split(r"[,;\s]+", raw or ""):
+        address = item.strip().lower()
+
+        if address and address not in seen:
+            seen.add(address)
+            output.append(address)
+
+    return output
+
 
 def personalize(value, recipient):
-
     local_part = recipient.split("@", 1)[0]
 
     name = re.sub(
@@ -332,10 +210,6 @@ def personalize(value, recipient):
     return value
 
 
-# ==================================================
-# HTML TO PLAIN TEXT
-# ==================================================
-
 class PlainTextExtractor(HTMLParser):
 
     def __init__(self):
@@ -348,16 +222,10 @@ class PlainTextExtractor(HTMLParser):
 
 
 def html_to_text(value):
-
     parser = PlainTextExtractor()
     parser.feed(value)
-
     return "\n".join(parser.parts)
 
-
-# ==================================================
-# EMAIL MESSAGE BUILDER
-# ==================================================
 
 def build_message(
     sender,
@@ -409,8 +277,7 @@ def build_message(
         )
 
     message.set_content(
-        plain_body
-        or "Please view this message in an email client."
+        plain_body or "Please view this message in an email client."
     )
 
     if is_html:
@@ -422,12 +289,7 @@ def build_message(
     return message
 
 
-# ==================================================
-# SMTP ERROR HANDLER
-# ==================================================
-
 def smtp_error(exc):
-
     message = str(exc)
 
     match = re.search(
@@ -435,13 +297,56 @@ def smtp_error(exc):
         message
     )
 
-    code = (
-        match.group(1)
-        if match
-        else "SMTP_ERROR"
-    )
+    code = match.group(1) if match else "SMTP_ERROR"
 
     return f"{code}: {message[:300]}"
+
+
+# ==================================================
+# LOGIN PAGE
+# ==================================================
+
+LOGIN_HTML = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secure Mail Console Login</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4fb;font-family:Arial;
+display:flex;align-items:center;justify-content:center;
+min-height:100vh;padding:20px}
+.card{background:white;padding:30px;border-radius:14px;
+width:100%;max-width:380px;box-shadow:0 8px 25px #0001}
+h2{color:#102044}
+input,button{width:100%;padding:13px;margin-top:14px;
+border-radius:8px;box-sizing:border-box}
+input{border:1px solid #dce4f2}
+button{border:0;background:#3457e5;color:white;
+font-weight:bold;cursor:pointer}
+.error{background:#fff0f0;color:#b42318;padding:10px;
+border-radius:8px;font-size:12px}
+</style>
+</head>
+<body>
+<div class="card">
+<h2>Secure Mail Console</h2>
+<p>Sign in to continue.</p>
+{% for message in messages %}
+<div class="error">{{ message }}</div>
+{% endfor %}
+<form method="POST" action="/login">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="password" name="password"
+placeholder="Dashboard password" required>
+<button type="submit">Log in</button>
+</form>
+</div>
+</body>
+</html>
+"""
 
 
 # ==================================================
@@ -450,11 +355,9 @@ def smtp_error(exc):
 
 @app.route("/health", methods=["GET"])
 def health():
-
     return jsonify({
         "ok": True,
         "service": "Secure Mail Console",
-        "template_directory": TEMPLATE_DIR,
         "template_exists": os.path.isfile(
             os.path.join(TEMPLATE_DIR, "index.html")
         ),
@@ -464,11 +367,12 @@ def health():
         "smtp_port": SMTP_PORT,
         "max_recipients": MAX_RECIPIENTS,
         "send_delay_seconds": SEND_DELAY_SECONDS,
+        "live_streaming": True,
     })
 
 
 # ==================================================
-# LOGIN ROUTE
+# LOGIN
 # ==================================================
 
 @app.route("/login", methods=["GET", "POST"])
@@ -482,29 +386,19 @@ def login():
     if request.method == "POST":
 
         if not verify_csrf():
-
             messages.append(
                 "Security token expired. Refresh and try again."
             )
 
         elif CONFIG_ERRORS:
-
             messages.append(
-                "Server configuration incomplete. "
-                "Check Vercel environment variables."
+                "Server setup incomplete. Check Vercel environment variables."
             )
 
         else:
+            password = request.form.get("password", "")
 
-            password = request.form.get(
-                "password",
-                ""
-            )
-
-            if secrets.compare_digest(
-                password,
-                LOGIN_PASSWORD
-            ):
+            if secrets.compare_digest(password, LOGIN_PASSWORD):
 
                 session.clear()
                 session.permanent = True
@@ -524,7 +418,7 @@ def login():
 
 
 # ==================================================
-# LOGOUT ROUTE
+# LOGOUT
 # ==================================================
 
 @app.route("/logout", methods=["POST"])
@@ -539,7 +433,7 @@ def logout():
 
 
 # ==================================================
-# DASHBOARD ROUTE
+# DASHBOARD
 # ==================================================
 
 @app.route("/", methods=["GET"])
@@ -551,42 +445,40 @@ def home():
     if CONFIG_ERRORS:
         return config_error_response()
 
-    template_values = {
+    values = {
         "csrf_token": csrf_token(),
         "max_recipients": MAX_RECIPIENTS,
         "default_delay": SEND_DELAY_SECONDS,
     }
 
     try:
-
         return render_template(
             "index.html",
-            **template_values
+            **values
         )
 
     except Exception:
-
-        logger.exception(
-            "Could not load templates/index.html"
-        )
+        logger.exception("Dashboard template loading failed")
 
         return (
-            "Dashboard template could not be loaded. "
-            "Check that templates/index.html exists in the "
-            "project root and is included in the Vercel deployment.",
+            "Dashboard template error. "
+            "Check that templates/index.html exists in your project.",
             500
         )
 
 
 # ==================================================
-# SEND EMAILS ROUTE
+# LIVE STREAMING EMAIL SENDER
 # ==================================================
 
 @app.route("/send", methods=["POST"])
 def send_emails():
 
-    if not logged_in():
+    # ----------------------------------------------
+    # AUTHENTICATION
+    # ----------------------------------------------
 
+    if not logged_in():
         return jsonify({
             "ok": False,
             "error": "Please log in again."
@@ -596,371 +488,401 @@ def send_emails():
         return config_error_response()
 
     if not verify_csrf():
-
         return jsonify({
             "ok": False,
             "error": "Security token expired. Refresh the page."
         }), 403
 
     # ----------------------------------------------
-    # FORM DATA
+    # READ FORM DATA BEFORE STREAMING
     # ----------------------------------------------
 
     sender = request.form.get(
-        "sender_email",
-        ""
+        "sender_email", ""
     ).strip().lower()
 
     sender_name = request.form.get(
-        "sender_name",
-        "Sender"
+        "sender_name", "Sender"
     ).strip()
 
     app_password = request.form.get(
-        "app_password",
-        ""
+        "app_password", ""
     ).replace(" ", "")
 
     subject_template = request.form.get(
-        "subject",
-        ""
+        "subject", ""
     ).strip()
 
     body_template = request.form.get(
-        "body",
-        ""
+        "body", ""
     )
 
     recipients_raw = request.form.get(
-        "recipients",
-        ""
+        "recipients", ""
     )
 
-    is_html = (
-        request.form.get("is_html") == "on"
-    )
-
-    commercial = (
-        request.form.get("commercial") == "on"
-    )
-
-    consent = (
-        request.form.get("consent") == "on"
-    )
+    is_html = request.form.get("is_html") == "on"
+    commercial = request.form.get("commercial") == "on"
+    consent = request.form.get("consent") == "on"
 
     # ----------------------------------------------
     # VALIDATION
     # ----------------------------------------------
 
-    if (
-        not valid_email(sender)
-        or not sender.endswith("@gmail.com")
-    ):
-
+    if not valid_email(sender) or not sender.endswith("@gmail.com"):
         return jsonify({
             "ok": False,
             "error": "Enter a valid personal Gmail address."
         }), 400
 
     if not sender_name or len(sender_name) > 100:
-
         return jsonify({
             "ok": False,
             "error": "Invalid sender name."
         }), 400
 
     if not app_password:
-
         return jsonify({
             "ok": False,
             "error": "Gmail App Password is required."
         }), 400
 
-    if (
-        not subject_template
-        or len(subject_template) > MAX_SUBJECT_LENGTH
-    ):
-
+    if not subject_template or len(subject_template) > MAX_SUBJECT_LENGTH:
         return jsonify({
             "ok": False,
-            "error": "Subject is empty or too long."
+            "error": "Invalid email subject."
         }), 400
 
-    if (
-        not body_template.strip()
-        or len(body_template) > MAX_BODY_LENGTH
-    ):
-
+    if not body_template.strip() or len(body_template) > MAX_BODY_LENGTH:
         return jsonify({
             "ok": False,
-            "error": "Message body is empty or too long."
+            "error": "Invalid email body."
         }), 400
 
     if not consent:
-
         return jsonify({
             "ok": False,
-            "error": (
-                "Confirm that recipients agreed to receive these emails."
-            )
+            "error": "Confirm recipient permission before sending."
         }), 400
 
-    recipients = parse_recipients(
-        recipients_raw
-    )
+    all_recipients = parse_recipients(recipients_raw)
 
-    if not recipients:
-
+    if not all_recipients:
         return jsonify({
             "ok": False,
             "error": "Enter recipient email addresses."
         }), 400
 
-    if len(recipients) > MAX_RECIPIENTS:
-
+    if len(all_recipients) > MAX_RECIPIENTS:
         return jsonify({
             "ok": False,
-            "error": (
-                f"Maximum {MAX_RECIPIENTS} recipients per batch."
-            )
+            "error": f"Maximum {MAX_RECIPIENTS} recipients per batch."
         }), 400
 
     invalid = [
-        address
-        for address in recipients
+        address for address in all_recipients
         if not valid_email(address)
     ]
 
     if invalid:
-
         return jsonify({
             "ok": False,
-            "error": (
-                "Invalid addresses: "
-                + ", ".join(invalid[:8])
-            )
+            "error": "Invalid addresses: " + ", ".join(invalid[:8])
         }), 400
 
-    if sender in recipients:
-
+    if sender in all_recipients:
         return jsonify({
             "ok": False,
-            "error": (
-                "Remove the sender address from recipients."
-            )
+            "error": "Remove sender address from recipients."
         }), 400
 
     # ----------------------------------------------
-    # SUPPRESSION
+    # SPLIT SUPPRESSED AND SENDABLE ADDRESSES
     # ----------------------------------------------
 
     suppressed = [
-        address
-        for address in recipients
+        address for address in all_recipients
         if address in SUPPRESSED_EMAILS
     ]
 
     recipients = [
-        address
-        for address in recipients
+        address for address in all_recipients
         if address not in SUPPRESSED_EMAILS
     ]
 
-    if not recipients:
-
-        return jsonify({
-            "ok": False,
-            "error": "All recipients are on the suppression list."
-        }), 400
-
     # ----------------------------------------------
-    # SEND THROUGH ONE SMTP CONNECTION
+    # STREAM GENERATOR
     # ----------------------------------------------
 
-    sent = []
-    failed = []
+    @stream_with_context
+    def generate():
 
-    stopped = False
-    stop_reason = None
+        sent_count = 0
+        failed_count = 0
+        suppressed_count = 0
 
-    try:
+        total_count = len(all_recipients)
 
-        context = ssl.create_default_context()
+        yield stream_event(
+            "start",
+            total=total_count,
+            message="Starting Gmail SMTP connection."
+        )
 
-        with smtplib.SMTP_SSL(
-            SMTP_HOST,
-            SMTP_PORT,
-            context=context,
-            timeout=SMTP_TIMEOUT,
-        ) as server:
+        # Send suppression results to the browser immediately.
+        for address in suppressed:
 
-            server.login(
-                sender,
-                app_password
+            suppressed_count += 1
+
+            yield stream_event(
+                "suppressed",
+                email=address,
+                accepted=sent_count,
+                failed=failed_count,
+                suppressed=suppressed_count,
+                remaining=(
+                    total_count
+                    - sent_count
+                    - failed_count
+                    - suppressed_count
+                )
             )
 
-            for index, recipient in enumerate(recipients):
+        if not recipients:
 
-                subject = personalize(
-                    subject_template,
-                    recipient
+            yield stream_event(
+                "complete",
+                ok=False,
+                accepted=0,
+                failed=0,
+                suppressed=suppressed_count,
+                total=total_count,
+                message="All addresses are suppressed."
+            )
+            return
+
+        try:
+
+            context = ssl.create_default_context()
+
+            with smtplib.SMTP_SSL(
+                SMTP_HOST,
+                SMTP_PORT,
+                context=context,
+                timeout=SMTP_TIMEOUT
+            ) as server:
+
+                yield stream_event(
+                    "status",
+                    message="Connected to Gmail SMTP. Authenticating..."
                 )
 
-                body = personalize(
-                    body_template,
-                    recipient
+                server.login(
+                    sender,
+                    app_password
                 )
 
-                message = build_message(
-                    sender=sender,
-                    sender_name=sender_name,
-                    recipient=recipient,
-                    subject=subject,
-                    body=body,
-                    is_html=is_html,
-                    commercial=commercial,
+                yield stream_event(
+                    "status",
+                    message="Gmail authentication successful. Sending..."
                 )
 
-                try:
+                for index, recipient in enumerate(recipients):
 
-                    server.send_message(
-                        message,
-                        from_addr=sender,
-                        to_addrs=[recipient]
+                    subject = personalize(
+                        subject_template,
+                        recipient
                     )
 
-                    sent.append(recipient)
-
-                except smtplib.SMTPResponseException as exc:
-
-                    failed.append({
-                        "email": recipient,
-                        "error": smtp_error(exc)
-                    })
-
-                    error_text = str(exc)
-
-                    if "4.7.28" in error_text:
-
-                        stopped = True
-
-                        stop_reason = (
-                            "Gmail rate limit detected. "
-                            "Sending stopped. Wait before trying again."
-                        )
-
-                        break
-
-                    if 400 <= int(exc.smtp_code) < 500:
-
-                        stopped = True
-
-                        stop_reason = (
-                            "Temporary Gmail SMTP rejection. "
-                            "Sending stopped."
-                        )
-
-                        break
-
-                except Exception as exc:
-
-                    failed.append({
-                        "email": recipient,
-                        "error": smtp_error(exc)
-                    })
-
-                if (
-                    index < len(recipients) - 1
-                    and not stopped
-                ):
-
-                    time.sleep(
-                        SEND_DELAY_SECONDS
+                    body = personalize(
+                        body_template,
+                        recipient
                     )
 
-    # ----------------------------------------------
-    # AUTHENTICATION ERRORS
-    # ----------------------------------------------
+                    message = build_message(
+                        sender=sender,
+                        sender_name=sender_name,
+                        recipient=recipient,
+                        subject=subject,
+                        body=body,
+                        is_html=is_html,
+                        commercial=commercial
+                    )
 
-    except smtplib.SMTPAuthenticationError:
+                    try:
 
-        return jsonify({
-            "ok": False,
-            "error": (
-                "Gmail authentication failed. "
-                "Check your Gmail App Password."
+                        # Counter increases only after SMTP accepts
+                        # the message without raising an exception.
+                        server.send_message(
+                            message,
+                            from_addr=sender,
+                            to_addrs=[recipient]
+                        )
+
+                        sent_count += 1
+
+                        yield stream_event(
+                            "accepted",
+                            email=recipient,
+                            accepted=sent_count,
+                            failed=failed_count,
+                            suppressed=suppressed_count,
+                            remaining=(
+                                total_count
+                                - sent_count
+                                - failed_count
+                                - suppressed_count
+                            ),
+                            total=total_count
+                        )
+
+                    except smtplib.SMTPResponseException as exc:
+
+                        failed_count += 1
+
+                        yield stream_event(
+                            "failed",
+                            email=recipient,
+                            error=smtp_error(exc),
+                            accepted=sent_count,
+                            failed=failed_count,
+                            suppressed=suppressed_count,
+                            remaining=(
+                                total_count
+                                - sent_count
+                                - failed_count
+                                - suppressed_count
+                            ),
+                            total=total_count
+                        )
+
+                        error_text = str(exc)
+
+                        if "4.7.28" in error_text:
+
+                            yield stream_event(
+                                "stopped",
+                                reason=(
+                                    "Gmail rate limit detected. "
+                                    "Sending stopped. Wait before retrying."
+                                ),
+                                accepted=sent_count,
+                                failed=failed_count,
+                                suppressed=suppressed_count
+                            )
+
+                            break
+
+                        if 400 <= int(exc.smtp_code) < 500:
+
+                            yield stream_event(
+                                "stopped",
+                                reason=(
+                                    "Temporary SMTP rejection. "
+                                    "Sending stopped."
+                                ),
+                                accepted=sent_count,
+                                failed=failed_count,
+                                suppressed=suppressed_count
+                            )
+
+                            break
+
+                    except Exception as exc:
+
+                        failed_count += 1
+
+                        yield stream_event(
+                            "failed",
+                            email=recipient,
+                            error=smtp_error(exc),
+                            accepted=sent_count,
+                            failed=failed_count,
+                            suppressed=suppressed_count,
+                            remaining=(
+                                total_count
+                                - sent_count
+                                - failed_count
+                                - suppressed_count
+                            ),
+                            total=total_count
+                        )
+
+                    if index < len(recipients) - 1:
+                        time.sleep(SEND_DELAY_SECONDS)
+
+            yield stream_event(
+                "complete",
+                ok=(sent_count > 0),
+                accepted=sent_count,
+                failed=failed_count,
+                suppressed=suppressed_count,
+                total=total_count,
+                message=(
+                    "Gmail SMTP accepted the listed messages. "
+                    "Inbox placement is not confirmed."
+                )
             )
-        }), 401
 
-    # ----------------------------------------------
-    # SMTP ERRORS
-    # ----------------------------------------------
+        except smtplib.SMTPAuthenticationError:
 
-    except smtplib.SMTPResponseException as exc:
-
-        return jsonify({
-            "ok": False,
-            "error": smtp_error(exc)
-        }), 502
-
-    except (
-        smtplib.SMTPException,
-        OSError
-    ) as exc:
-
-        logger.exception(
-            "SMTP connection error"
-        )
-
-        return jsonify({
-            "ok": False,
-            "error": smtp_error(exc)
-        }), 502
-
-    except Exception:
-
-        logger.exception(
-            "Unexpected email sending error"
-        )
-
-        return jsonify({
-            "ok": False,
-            "error": (
-                "Unexpected server error. "
-                "Check Vercel Runtime Logs."
+            yield stream_event(
+                "fatal",
+                error=(
+                    "Gmail authentication failed. "
+                    "Check the Gmail App Password."
+                ),
+                accepted=sent_count,
+                failed=failed_count,
+                suppressed=suppressed_count
             )
-        }), 500
+
+        except smtplib.SMTPResponseException as exc:
+
+            yield stream_event(
+                "fatal",
+                error=smtp_error(exc),
+                accepted=sent_count,
+                failed=failed_count,
+                suppressed=suppressed_count
+            )
+
+        except (smtplib.SMTPException, OSError) as exc:
+
+            logger.exception("SMTP connection error")
+
+            yield stream_event(
+                "fatal",
+                error=smtp_error(exc),
+                accepted=sent_count,
+                failed=failed_count,
+                suppressed=suppressed_count
+            )
+
+        except Exception:
+
+            logger.exception("Unexpected streaming send error")
+
+            yield stream_event(
+                "fatal",
+                error="Unexpected server error. Check Vercel Runtime Logs.",
+                accepted=sent_count,
+                failed=failed_count,
+                suppressed=suppressed_count
+            )
 
     # ----------------------------------------------
-    # RESULT
+    # RETURN STREAMING RESPONSE
     # ----------------------------------------------
 
-    return jsonify({
-
-        "ok": len(sent) > 0,
-
-        "sent_count": len(sent),
-
-        "failed_count": len(failed),
-
-        "suppressed_count": len(suppressed),
-
-        "sent": sent,
-
-        "failed": failed,
-
-        "suppressed": suppressed,
-
-        "stopped": stopped,
-
-        "stop_reason": stop_reason,
-
-        "message": (
-            "Gmail SMTP accepted the listed messages. "
-            "This does not confirm Inbox placement."
-        )
-
-    })
+    return Response(
+        generate(),
+        mimetype="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        }
+    )
 
 
 # ==================================================
