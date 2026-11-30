@@ -51,14 +51,14 @@ MAX_SUBJECT_LENGTH = 200
 
 try:
     SEND_DELAY_SECONDS = float(
-        os.getenv("SEND_DELAY_SECONDS", "2.0")
+        os.getenv("SEND_DELAY_SECONDS", "0.3")
     )
 except (ValueError, TypeError):
-    SEND_DELAY_SECONDS = 2.0
+    SEND_DELAY_SECONDS = 0.3
 
 SEND_DELAY_SECONDS = max(
     0.0,
-    min(SEND_DELAY_SECONDS, 10.0)
+    min(SEND_DELAY_SECONDS, 1.0)
 )
 
 SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
