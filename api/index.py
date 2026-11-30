@@ -55,10 +55,10 @@ MAX_RECIPIENTS = 25
 try:
     SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "1.5"))
 except (TypeError, ValueError):
-    SEND_DELAY_SECONDS = 1.5
+    SEND_DELAY_SECONDS = 0.3
 
-if not 1.0 <= SEND_DELAY_SECONDS <= 10.0:
-    SEND_DELAY_SECONDS = 1.5
+if not 0.3 <= SEND_DELAY_SECONDS <= 0.3:
+    SEND_DELAY_SECONDS = 0.3
 
 SUPPRESSED_EMAILS = {
     value.strip().lower()
