@@ -556,7 +556,6 @@ let sending = false;
 
 let accepted = 0;
 let failed = 0;
-let suppressed = 0;
 let total = 0;
 
 function parseAddresses(value) {
@@ -587,7 +586,7 @@ function updateRecipientCount() {
 }
 
 function updateStats() {
-    const remaining = Math.max(0, total - accepted - failed - suppressed);
+    const remaining = Math.max(0, total - accepted - failed);
 
     document.getElementById("totalCount").textContent = total;
     document.getElementById("acceptedCount").textContent = accepted;
@@ -679,7 +678,6 @@ clearBtn.addEventListener("click", () => {
 
     accepted = 0;
     failed = 0;
-    suppressed = 0;
     total = 0;
 
     updateRecipientCount();
@@ -692,132 +690,117 @@ clearBtn.addEventListener("click", () => {
     sendMessage.textContent = "Ready to send.";
 });
 
-function handleEvent(data) {
-    if (data.type === "start") {
-        total = data.total || 0;
-        accepted = data.accepted || 0;
-        failed = data.failed || 0;
-        suppressed = data.suppressed || 0;
-        document.getElementById("statusPill").textContent = "Starting";
-        sendMessage.textContent = data.message || "Starting...";
-        updateStats();
-    } else if (data.type === "status") {
-        document.getElementById("statusPill").textContent = "Sending";
-        sendMessage.textContent = data.message || "Sending...";
-    } else if (data.type === "accepted") {
-        accepted = data.accepted; failed = data.failed; updateStats();
-        addResult(data.email, "accepted", "Gmail accepted this message via SMTP.");
-        sendMessage.textContent = "SMTP Accepted: " + accepted + " / " + total;
-    } else if (data.type === "failed") {
-        accepted = data.accepted; failed = data.failed; updateStats();
-        addResult(data.email, "failed", data.error || "SMTP send failed.");
-        sendMessage.textContent = "SMTP Accepted: " + accepted + " | Failed: " + failed;
-    } else if (data.type === "suppressed") {
-        suppressed = data.suppressed || suppressed;
-        updateStats();
-        addResult(data.email, "pending", "Address is on the suppression list; not sent.");
-    } else if (data.type === "stopped") {
-        document.getElementById("statusPill").textContent = "Stopped";
-        sendMessage.textContent = data.reason || "Sending stopped.";
-    } else if (data.type === "fatal") {
-        accepted = data.accepted || accepted; failed = data.failed || failed; updateStats();
-        document.getElementById("statusPill").textContent = "Error";
-        sendMessage.textContent = data.error || "Sending failed.";
-    } else if (data.type === "complete") {
-        accepted = data.accepted || 0; failed = data.failed || 0;
-        suppressed = data.suppressed || 0; updateStats();
-        document.getElementById("statusPill").textContent = data.stopped ? "Stopped" : "Completed";
-        sendMessage.textContent = "Completed. SMTP Accepted: " + accepted + " | Failed: " + failed + ". Inbox placement is not confirmed.";
-    }
-}
-
 form.addEventListener("submit", async event => {
     event.preventDefault();
+
     if (sending || !form.reportValidity()) return;
 
     const addresses = updateRecipientCount();
-    const allAddresses = parseAddresses(recipientsBox.value);
-    const invalid = allAddresses.filter(address => !validAddress(address));
+    const all = parseAddresses(recipientsBox.value);
+    const invalid = all.filter(x => !validAddress(x));
+
     if (!addresses.length) {
         sendMessage.textContent = "Please enter valid recipient addresses.";
         return;
     }
+
     if (invalid.length) {
-        sendMessage.textContent = "Invalid email addresses: " + invalid.slice(0, 5).join(", ");
+        sendMessage.textContent =
+            "Invalid email address(es): " + invalid.slice(0, 5).join(", ");
         return;
     }
+
     if (addresses.length > {{ max_recipients }}) {
-        sendMessage.textContent = "Maximum {{ max_recipients }} recipients per batch.";
+        sendMessage.textContent =
+            "Maximum {{ max_recipients }} recipients per batch.";
         return;
     }
-    if (!confirm("Send to " + addresses.length + " recipients who agreed to receive these emails?")) return;
+
+    if (!confirm(
+        "Send to " + addresses.length +
+        " recipients who have agreed to receive these emails?"
+    )) return;
 
     sending = true;
     stopUiUpdates = false;
     accepted = 0;
     failed = 0;
-    suppressed = 0;
     total = addresses.length;
+
     updateStats();
+
     sendBtn.disabled = true;
     stopBtn.disabled = false;
+
+    document.getElementById("statusPill").textContent = "Sending";
+    sendMessage.textContent =
+        "Sending request to Gmail. Please keep this page open.";
+
     resultBox.textContent = "";
-    document.getElementById("statusPill").textContent = "Connecting";
-    sendMessage.textContent = "Connecting to Gmail SMTP. Keep this page open.";
 
     try {
         const formData = new FormData(form);
         formData.set("recipients", addresses.join("\n"));
+
         const response = await fetch("/send", {
-            method: "POST", body: formData,
-            credentials: "same-origin", cache: "no-store"
+            method: "POST",
+            body: formData,
+            credentials: "same-origin"
         });
-        if (!response.ok) {
-            let message = "Server request failed.";
-            try {
-                const errorData = await response.json();
-                message = errorData.error || message;
-            } catch (_) {}
-            throw new Error(message);
-        }
-        if (!response.body) throw new Error("Streaming is not supported by this response.");
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let completed = false;
+        let data;
 
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() || "";
-            for (const line of lines) {
-                if (!line.trim()) continue;
-                try {
-                    const data = JSON.parse(line);
-                    handleEvent(data);
-                    if (data.type === "complete") completed = true;
-                } catch (_) {}
-            }
+        try {
+            data = await response.json();
+        } catch {
+            throw new Error("Server returned an invalid response. Check Vercel logs.");
         }
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-            try {
-                const data = JSON.parse(buffer);
-                handleEvent(data);
-                if (data.type === "complete") completed = true;
-            } catch (_) {}
+
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || "Sending failed.");
         }
-        if (!completed && !["Error", "Stopped"].includes(document.getElementById("statusPill").textContent)) {
-            document.getElementById("statusPill").textContent = "Connection ended";
-            sendMessage.textContent = "The stream ended before final confirmation. Check Vercel logs before retrying.";
+
+        accepted = data.sent_count || 0;
+        failed = data.failed_count || 0;
+
+        if (!stopUiUpdates) {
+            resultBox.textContent = "";
+
+            (data.sent || []).forEach(address => {
+                addResult(address, "accepted", "Gmail accepted the message.");
+            });
+
+            (data.failed || []).forEach(item => {
+                addResult(item.email, "failed", item.error);
+            });
+
+            (data.suppressed || []).forEach(address => {
+                addResult(address, "failed", "Address is suppressed.");
+            });
         }
+
+        updateStats();
+
+        if (data.stopped) {
+            document.getElementById("statusPill").textContent = "Stopped";
+            sendMessage.textContent =
+                data.stop_reason || "Sending stopped by server.";
+        } else {
+            document.getElementById("statusPill").textContent = "Completed";
+            sendMessage.textContent =
+                "Completed. SMTP accepted: " + accepted +
+                ". Failed: " + failed +
+                ". Inbox placement is not confirmed.";
+        }
+
     } catch (error) {
         document.getElementById("statusPill").textContent = "Error";
         sendMessage.textContent = error.message;
-        if (!stopUiUpdates) addResult("Batch", "failed", error.message);
+
+        if (!stopUiUpdates) {
+            addResult("Batch", "failed", error.message);
+        }
+
     } finally {
         sending = false;
         sendBtn.disabled = false;
