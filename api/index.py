@@ -337,92 +337,22 @@ def personalize(value, recipient):
 
 
 # ==================================================
-# HTML TO PLAIN TEXT
+# PLAIN-TEXT EMAIL MESSAGE BUILDER
 # ==================================================
 
-class PlainTextExtractor(HTMLParser):
+URL_RE = re.compile(
+    r"(?i)(?:https?://|www\.)\S+|<\s*a\b|href\s*=|mailto:"
+)
 
-    def __init__(self):
-        super().__init__()
-        self.parts = []
-
-    def handle_data(self, data):
-        if data.strip():
-            self.parts.append(data.strip())
-
-
-def html_to_text(value):
-
-    parser = PlainTextExtractor()
-    parser.feed(value)
-
-    return "\n".join(parser.parts)
-
-
-# ==================================================
-# EMAIL MESSAGE BUILDER
-# ==================================================
-
-def build_message(
-    sender,
-    sender_name,
-    recipient,
-    subject,
-    body,
-    is_html,
-    commercial,
-):
-
+def build_message(sender, sender_name, recipient, subject, body):
+    """Build a plain-text email. No HTML, tracking pixel, URL, or auto footer is added."""
     message = EmailMessage()
-
-    message["From"] = formataddr(
-        (sender_name, sender)
-    )
-
+    message["From"] = formataddr((sender_name, sender))
     message["To"] = recipient
     message["Subject"] = subject
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid()
-
-    plain_body = (
-        html_to_text(body)
-        if is_html
-        else body
-    )
-
-    html_body = body
-
-    if commercial:
-
-        footer = (
-            "\n\n---\n"
-            "To stop receiving these emails, "
-            "reply with UNSUBSCRIBE."
-        )
-
-        plain_body = (plain_body or "") + footer
-
-        if is_html:
-            html_body += (
-                "<hr><p>To stop receiving these emails, "
-                "reply with <strong>UNSUBSCRIBE</strong>.</p>"
-            )
-
-        message["List-Unsubscribe"] = (
-            f"<mailto:{sender}?subject=unsubscribe>"
-        )
-
-    message.set_content(
-        plain_body
-        or "Please view this message in an email client."
-    )
-
-    if is_html:
-        message.add_alternative(
-            html_body,
-            subtype="html"
-        )
-
+    message.set_content(body, subtype="plain", charset="utf-8")
     return message
 
 
@@ -457,7 +387,9 @@ def health():
 
     return jsonify({
         "ok": True,
-        "service": "Secure Mail Console",
+        "service": "Secure Mail Console - Plain Text",
+        "message_mode": "plain_text_only",
+        "auto_links_added": False,
         "template_directory": TEMPLATE_DIR,
         "template_exists": os.path.isfile(
             os.path.join(TEMPLATE_DIR, "index.html")
@@ -602,21 +534,21 @@ def send_emails():
     subject_template = request.form.get("subject", "").strip()
     body_template = request.form.get("body", "")
     recipients_raw = request.form.get("recipients", "")
-    is_html = request.form.get("is_html") == "on"
-    commercial = request.form.get("commercial") == "on"
     consent = request.form.get("consent") == "on"
 
     # Validate before streaming starts so HTTP errors retain their status codes.
     if not valid_email(sender) or not sender.endswith("@gmail.com"):
         return jsonify({"ok": False, "error": "Enter a valid personal Gmail address."}), 400
-    if not sender_name or len(sender_name) > 100:
+    if not sender_name or len(sender_name) > 100 or any(c in sender_name for c in "\r\n"):
         return jsonify({"ok": False, "error": "Invalid sender name."}), 400
     if not app_password:
         return jsonify({"ok": False, "error": "Gmail App Password is required."}), 400
-    if not subject_template or len(subject_template) > MAX_SUBJECT_LENGTH:
-        return jsonify({"ok": False, "error": "Subject is empty or too long."}), 400
+    if not subject_template or len(subject_template) > MAX_SUBJECT_LENGTH or any(c in subject_template for c in "\r\n"):
+        return jsonify({"ok": False, "error": "Subject is empty, too long, or contains an invalid line break."}), 400
     if not body_template.strip() or len(body_template) > MAX_BODY_LENGTH:
         return jsonify({"ok": False, "error": "Message body is empty or too long."}), 400
+    if URL_RE.search(body_template):
+        return jsonify({"ok": False, "error": "This clean-text sender does not allow URLs, HTML links, or mailto links in the message body."}), 400
     if not consent:
         return jsonify({"ok": False, "error": "Confirm that recipients agreed to receive these emails."}), 400
 
@@ -648,9 +580,9 @@ def send_emails():
                 recipient=recipient,
                 subject=personalize(subject_template, recipient),
                 body=personalize(body_template, recipient),
-                is_html=is_html,
-                commercial=commercial,
             )
+            if URL_RE.search(message.get_content()):
+                return {"email": recipient, "ok": False, "error": "Personalized message contains a URL or link."}
             context = ssl.create_default_context()
             with smtplib.SMTP_SSL(
                 SMTP_HOST, SMTP_PORT, context=context, timeout=SMTP_TIMEOUT
@@ -690,7 +622,7 @@ def send_emails():
             "type": "start", "total": full_total, "accepted": 0,
             "failed": 0, "suppressed": suppressed_count,
             "parallel": MAX_PARALLEL_SENDS,
-            "message": "Starting two parallel Gmail SMTP sends per batch...",
+            "message": "Starting up to two parallel plain-text Gmail SMTP sends per batch...",
         })
         for address in suppressed:
             yield emit({
