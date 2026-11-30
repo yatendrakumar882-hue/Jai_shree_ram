@@ -11,13 +11,23 @@
     <span class="eyebrow">MAIL OPERATIONS</span>
     <h1>Secure Mail Console</h1>
     <p class="muted">Sign in to continue to your workspace.</p>
-    {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+
+    {% if error %}
+      <div class="alert">{{ error }}</div>
+    {% endif %}
+
     <form method="post" action="{{ url_for('login') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label for="password">Workspace password</label>
-      <input id="password" name="password" type="password" placeholder="Enter workspace password" autocomplete="current-password" required>
-      <button class="btn primary full" type="submit" {% if error and 'configuration' in error|lower %}disabled{% endif %}>Sign in</button>
+      <input id="password" name="password" type="password"
+             placeholder="Enter workspace password"
+             autocomplete="current-password" required>
+      <button class="btn primary full" type="submit"
+        {% if error and 'configuration' in error|lower %}disabled{% endif %}>
+        Sign in
+      </button>
     </form>
+
     <p class="footnote">Access is protected by the LOGIN_PASSWORD environment variable.</p>
   </main>
 </body>
