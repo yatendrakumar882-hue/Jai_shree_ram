@@ -6,6 +6,7 @@ import time
 import secrets
 import smtplib
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from datetime import timedelta
 from email.message import EmailMessage
@@ -21,6 +22,8 @@ from flask import (
     jsonify,
     render_template,
     render_template_string,
+    Response,
+    stream_with_context,
 )
 
 # ==================================================
@@ -44,19 +47,20 @@ SMTP_PORT = 465
 SMTP_TIMEOUT = 25
 
 MAX_RECIPIENTS = 25
+MAX_PARALLEL_SENDS = 2  # Exactly two independent SMTP sessions per batch
 MAX_BODY_LENGTH = 50000
 MAX_SUBJECT_LENGTH = 200
 
 try:
     SEND_DELAY_SECONDS = float(
-        os.getenv("SEND_DELAY_SECONDS", "0.3")
+        os.getenv("SEND_DELAY_SECONDS", "2.0")
     )
 except (ValueError, TypeError):
-    SEND_DELAY_SECONDS = 0.3
+    SEND_DELAY_SECONDS = 2.0
 
 SEND_DELAY_SECONDS = max(
     0.0,
-    min(SEND_DELAY_SECONDS, 1.0)
+    min(SEND_DELAY_SECONDS, 10.0)
 )
 
 SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
@@ -464,6 +468,7 @@ def health():
         "smtp_port": SMTP_PORT,
         "max_recipients": MAX_RECIPIENTS,
         "send_delay_seconds": SEND_DELAY_SECONDS,
+        "max_parallel_sends": MAX_PARALLEL_SENDS,
     })
 
 
@@ -584,383 +589,191 @@ def home():
 
 @app.route("/send", methods=["POST"])
 def send_emails():
-
     if not logged_in():
-
-        return jsonify({
-            "ok": False,
-            "error": "Please log in again."
-        }), 401
-
+        return jsonify({"ok": False, "error": "Please log in again."}), 401
     if CONFIG_ERRORS:
         return config_error_response()
-
     if not verify_csrf():
+        return jsonify({"ok": False, "error": "Security token expired. Refresh the page."}), 403
 
-        return jsonify({
-            "ok": False,
-            "error": "Security token expired. Refresh the page."
-        }), 403
+    sender = request.form.get("sender_email", "").strip().lower()
+    sender_name = request.form.get("sender_name", "Sender").strip()
+    app_password = request.form.get("app_password", "").replace(" ", "")
+    subject_template = request.form.get("subject", "").strip()
+    body_template = request.form.get("body", "")
+    recipients_raw = request.form.get("recipients", "")
+    is_html = request.form.get("is_html") == "on"
+    commercial = request.form.get("commercial") == "on"
+    consent = request.form.get("consent") == "on"
 
-    # ----------------------------------------------
-    # FORM DATA
-    # ----------------------------------------------
-
-    sender = request.form.get(
-        "sender_email",
-        ""
-    ).strip().lower()
-
-    sender_name = request.form.get(
-        "sender_name",
-        "Sender"
-    ).strip()
-
-    app_password = request.form.get(
-        "app_password",
-        ""
-    ).replace(" ", "")
-
-    subject_template = request.form.get(
-        "subject",
-        ""
-    ).strip()
-
-    body_template = request.form.get(
-        "body",
-        ""
-    )
-
-    recipients_raw = request.form.get(
-        "recipients",
-        ""
-    )
-
-    is_html = (
-        request.form.get("is_html") == "on"
-    )
-
-    commercial = (
-        request.form.get("commercial") == "on"
-    )
-
-    consent = (
-        request.form.get("consent") == "on"
-    )
-
-    # ----------------------------------------------
-    # VALIDATION
-    # ----------------------------------------------
-
-    if (
-        not valid_email(sender)
-        or not sender.endswith("@gmail.com")
-    ):
-
-        return jsonify({
-            "ok": False,
-            "error": "Enter a valid personal Gmail address."
-        }), 400
-
+    # Validate before streaming starts so HTTP errors retain their status codes.
+    if not valid_email(sender) or not sender.endswith("@gmail.com"):
+        return jsonify({"ok": False, "error": "Enter a valid personal Gmail address."}), 400
     if not sender_name or len(sender_name) > 100:
-
-        return jsonify({
-            "ok": False,
-            "error": "Invalid sender name."
-        }), 400
-
+        return jsonify({"ok": False, "error": "Invalid sender name."}), 400
     if not app_password:
-
-        return jsonify({
-            "ok": False,
-            "error": "Gmail App Password is required."
-        }), 400
-
-    if (
-        not subject_template
-        or len(subject_template) > MAX_SUBJECT_LENGTH
-    ):
-
-        return jsonify({
-            "ok": False,
-            "error": "Subject is empty or too long."
-        }), 400
-
-    if (
-        not body_template.strip()
-        or len(body_template) > MAX_BODY_LENGTH
-    ):
-
-        return jsonify({
-            "ok": False,
-            "error": "Message body is empty or too long."
-        }), 400
-
+        return jsonify({"ok": False, "error": "Gmail App Password is required."}), 400
+    if not subject_template or len(subject_template) > MAX_SUBJECT_LENGTH:
+        return jsonify({"ok": False, "error": "Subject is empty or too long."}), 400
+    if not body_template.strip() or len(body_template) > MAX_BODY_LENGTH:
+        return jsonify({"ok": False, "error": "Message body is empty or too long."}), 400
     if not consent:
+        return jsonify({"ok": False, "error": "Confirm that recipients agreed to receive these emails."}), 400
 
-        return jsonify({
-            "ok": False,
-            "error": (
-                "Confirm that recipients agreed to receive these emails."
-            )
-        }), 400
-
-    recipients = parse_recipients(
-        recipients_raw
-    )
-
+    recipients = parse_recipients(recipients_raw)
     if not recipients:
-
-        return jsonify({
-            "ok": False,
-            "error": "Enter recipient email addresses."
-        }), 400
-
+        return jsonify({"ok": False, "error": "Enter recipient email addresses."}), 400
     if len(recipients) > MAX_RECIPIENTS:
-
-        return jsonify({
-            "ok": False,
-            "error": (
-                f"Maximum {MAX_RECIPIENTS} recipients per batch."
-            )
-        }), 400
-
-    invalid = [
-        address
-        for address in recipients
-        if not valid_email(address)
-    ]
-
+        return jsonify({"ok": False, "error": f"Maximum {MAX_RECIPIENTS} recipients per batch."}), 400
+    invalid = [address for address in recipients if not valid_email(address)]
     if invalid:
-
-        return jsonify({
-            "ok": False,
-            "error": (
-                "Invalid addresses: "
-                + ", ".join(invalid[:8])
-            )
-        }), 400
-
+        return jsonify({"ok": False, "error": "Invalid addresses: " + ", ".join(invalid[:8])}), 400
     if sender in recipients:
+        return jsonify({"ok": False, "error": "Remove the sender address from recipients."}), 400
 
-        return jsonify({
-            "ok": False,
-            "error": (
-                "Remove the sender address from recipients."
-            )
-        }), 400
-
-    # ----------------------------------------------
-    # SUPPRESSION
-    # ----------------------------------------------
-
-    suppressed = [
-        address
-        for address in recipients
-        if address in SUPPRESSED_EMAILS
-    ]
-
-    recipients = [
-        address
-        for address in recipients
-        if address not in SUPPRESSED_EMAILS
-    ]
-
+    suppressed = [address for address in recipients if address in SUPPRESSED_EMAILS]
+    recipients = [address for address in recipients if address not in SUPPRESSED_EMAILS]
     if not recipients:
+        return jsonify({"ok": False, "error": "All recipients are on the suppression list."}), 400
 
-        return jsonify({
-            "ok": False,
-            "error": "All recipients are on the suppression list."
-        }), 400
+    total_count = len(recipients)
+    suppressed_count = len(suppressed)
 
-    # ----------------------------------------------
-    # SEND THROUGH ONE SMTP CONNECTION
-    # ----------------------------------------------
-
-    sent = []
-    failed = []
-
-    stopped = False
-    stop_reason = None
-
-    try:
-
-        context = ssl.create_default_context()
-
-        with smtplib.SMTP_SSL(
-            SMTP_HOST,
-            SMTP_PORT,
-            context=context,
-            timeout=SMTP_TIMEOUT,
-        ) as server:
-
-            server.login(
-                sender,
-                app_password
+    def send_one_email(recipient):
+        """Send one message using its own SMTP connection (SMTP objects are not thread-safe)."""
+        try:
+            message = build_message(
+                sender=sender,
+                sender_name=sender_name,
+                recipient=recipient,
+                subject=personalize(subject_template, recipient),
+                body=personalize(body_template, recipient),
+                is_html=is_html,
+                commercial=commercial,
             )
+            context = ssl.create_default_context()
+            with smtplib.SMTP_SSL(
+                SMTP_HOST, SMTP_PORT, context=context, timeout=SMTP_TIMEOUT
+            ) as smtp:
+                smtp.login(sender, app_password)
+                smtp.send_message(message, from_addr=sender, to_addrs=[recipient])
+            return {"email": recipient, "ok": True}
+        except smtplib.SMTPAuthenticationError:
+            return {
+                "email": recipient,
+                "ok": False,
+                "error": "Gmail authentication failed. Check the Gmail App Password.",
+                "fatal": True,
+            }
+        except smtplib.SMTPResponseException as exc:
+            return {
+                "email": recipient,
+                "ok": False,
+                "error": smtp_error(exc),
+                "temporary": 400 <= int(getattr(exc, "smtp_code", 0)) < 500,
+            }
+        except Exception as exc:
+            logger.exception("SMTP send failed for a recipient")
+            return {"email": recipient, "ok": False, "error": smtp_error(exc)}
 
-            for index, recipient in enumerate(recipients):
+    def generate():
+        import json
+        sent, failed = [], []
+        accepted_count = failed_count = 0
+        stopped = False
 
-                subject = personalize(
-                    subject_template,
-                    recipient
-                )
+        def emit(payload):
+            return json.dumps(payload, ensure_ascii=False) + "\n"
 
-                body = personalize(
-                    body_template,
-                    recipient
-                )
+        full_total = total_count + suppressed_count
+        yield emit({
+            "type": "start", "total": full_total, "accepted": 0,
+            "failed": 0, "suppressed": suppressed_count,
+            "parallel": MAX_PARALLEL_SENDS,
+            "message": "Starting two parallel Gmail SMTP sends per batch...",
+        })
+        for address in suppressed:
+            yield emit({
+                "type": "suppressed", "email": address,
+                "accepted": 0, "failed": 0, "suppressed": suppressed_count,
+            })
 
-                message = build_message(
-                    sender=sender,
-                    sender_name=sender_name,
-                    recipient=recipient,
-                    subject=subject,
-                    body=body,
-                    is_html=is_html,
-                    commercial=commercial,
-                )
+        yield emit({
+            "type": "status",
+            "message": "Each batch sends up to 2 emails at the same time. Waiting for both before the next batch.",
+        })
 
-                try:
+        # Each batch has two separate SMTP connections. A single smtplib
+        # connection is deliberately never shared between threads.
+        for batch_start in range(0, len(recipients), MAX_PARALLEL_SENDS):
+            batch = recipients[batch_start:batch_start + MAX_PARALLEL_SENDS]
+            batch_results = []
+            try:
+                with ThreadPoolExecutor(max_workers=MAX_PARALLEL_SENDS) as pool:
+                    futures = [pool.submit(send_one_email, address) for address in batch]
+                    for future in as_completed(futures):
+                        result = future.result()
+                        batch_results.append(result)
+                        if result["ok"]:
+                            sent.append(result["email"])
+                            accepted_count += 1
+                            yield emit({
+                                "type": "accepted", "email": result["email"],
+                                "accepted": accepted_count, "failed": failed_count,
+                                "suppressed": suppressed_count, "total": full_total,
+                                "batch": (batch_start // MAX_PARALLEL_SENDS) + 1,
+                            })
+                        else:
+                            failed.append({"email": result["email"], "error": result["error"]})
+                            failed_count += 1
+                            yield emit({
+                                "type": "failed", "email": result["email"],
+                                "error": result["error"], "accepted": accepted_count,
+                                "failed": failed_count, "suppressed": suppressed_count,
+                                "total": full_total,
+                            })
+                            if result.get("temporary") or result.get("fatal"):
+                                stopped = True
 
-                    server.send_message(
-                        message,
-                        from_addr=sender,
-                        to_addrs=[recipient]
+                # Complete both jobs in the current pair before stopping or
+                # waiting. Never launch another pair after a temporary reject.
+                if stopped:
+                    reason = (
+                        "Gmail authentication failed. Check the App Password."
+                        if any(r.get("fatal") for r in batch_results)
+                        else "Gmail temporarily rejected a message or applied a rate limit. Sending stopped; wait and check account limits before retrying."
                     )
-
-                    sent.append(recipient)
-
-                except smtplib.SMTPResponseException as exc:
-
-                    failed.append({
-                        "email": recipient,
-                        "error": smtp_error(exc)
+                    yield emit({
+                        "type": "stopped", "reason": reason,
+                        "accepted": accepted_count, "failed": failed_count,
+                        "suppressed": suppressed_count,
                     })
+                    break
 
-                    error_text = str(exc)
+            except Exception:
+                logger.exception("Unexpected batch processing error")
+                yield emit({
+                    "type": "fatal", "error": "Unexpected server error while processing a batch. Check Vercel Runtime Logs.",
+                    "accepted": accepted_count, "failed": failed_count,
+                    "suppressed": suppressed_count,
+                })
+                return
 
-                    if "4.7.28" in error_text:
+            if batch_start + MAX_PARALLEL_SENDS < len(recipients) and SEND_DELAY_SECONDS:
+                time.sleep(SEND_DELAY_SECONDS)
 
-                        stopped = True
+        yield emit({
+            "type": "complete", "ok": True, "accepted": accepted_count,
+            "failed": failed_count, "suppressed": suppressed_count,
+            "sent": sent, "failed_recipients": failed, "stopped": stopped,
+            "parallel": MAX_PARALLEL_SENDS,
+            "message": "Gmail SMTP accepted the listed messages. Inbox placement is not confirmed.",
+        })
 
-                        stop_reason = (
-                            "Gmail rate limit detected. "
-                            "Sending stopped. Wait before trying again."
-                        )
-
-                        break
-
-                    if 400 <= int(exc.smtp_code) < 500:
-
-                        stopped = True
-
-                        stop_reason = (
-                            "Temporary Gmail SMTP rejection. "
-                            "Sending stopped."
-                        )
-
-                        break
-
-                except Exception as exc:
-
-                    failed.append({
-                        "email": recipient,
-                        "error": smtp_error(exc)
-                    })
-
-                if (
-                    index < len(recipients) - 1
-                    and not stopped
-                ):
-
-                    time.sleep(
-                        SEND_DELAY_SECONDS
-                    )
-
-    # ----------------------------------------------
-    # AUTHENTICATION ERRORS
-    # ----------------------------------------------
-
-    except smtplib.SMTPAuthenticationError:
-
-        return jsonify({
-            "ok": False,
-            "error": (
-                "Gmail authentication failed. "
-                "Check your Gmail App Password."
-            )
-        }), 401
-
-    # ----------------------------------------------
-    # SMTP ERRORS
-    # ----------------------------------------------
-
-    except smtplib.SMTPResponseException as exc:
-
-        return jsonify({
-            "ok": False,
-            "error": smtp_error(exc)
-        }), 502
-
-    except (
-        smtplib.SMTPException,
-        OSError
-    ) as exc:
-
-        logger.exception(
-            "SMTP connection error"
-        )
-
-        return jsonify({
-            "ok": False,
-            "error": smtp_error(exc)
-        }), 502
-
-    except Exception:
-
-        logger.exception(
-            "Unexpected email sending error"
-        )
-
-        return jsonify({
-            "ok": False,
-            "error": (
-                "Unexpected server error. "
-                "Check Vercel Runtime Logs."
-            )
-        }), 500
-
-    # ----------------------------------------------
-    # RESULT
-    # ----------------------------------------------
-
-    return jsonify({
-
-        "ok": len(sent) > 0,
-
-        "sent_count": len(sent),
-
-        "failed_count": len(failed),
-
-        "suppressed_count": len(suppressed),
-
-        "sent": sent,
-
-        "failed": failed,
-
-        "suppressed": suppressed,
-
-        "stopped": stopped,
-
-        "stop_reason": stop_reason,
-
-        "message": (
-            "Gmail SMTP accepted the listed messages. "
-            "This does not confirm Inbox placement."
-        )
-
-    })
+    response = Response(stream_with_context(generate()), mimetype="application/x-ndjson")
+    response.headers["Cache-Control"] = "no-cache, no-transform"
+    response.headers["X-Accel-Buffering"] = "no"
+    return response
 
 
 # ==================================================
