@@ -12,7 +12,6 @@ from html.parser import HTMLParser
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formataddr, formatdate, make_msgid
-from urllib.parse import quote
 
 import bleach
 from flask import (
@@ -63,17 +62,15 @@ SMTP_PORT = 465
 SMTP_TIMEOUT = 20
 MAX_RECIPIENTS = 25
 
-# Conservative low-volume pacing for explicitly opted-in recipients.
-# This is a short pause, not a guarantee of delivery speed or Inbox placement.
-# Do not remove pacing or add parallel SMTP workers to a consumer Gmail account.
+# A modestly faster pace than the previous 0.4-second default.
+# Keep the 0.4-second floor to avoid aggressive bursts on a consumer Gmail account.
 try:
-    SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "0.3"))
+    SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "0.4"))
 except (TypeError, ValueError):
-    SEND_DELAY_SECONDS = 0.3
+    SEND_DELAY_SECONDS = 0.4
 
-# Keep a small pause between individual messages and reject unsafe values.
-if not 0.3 <= SEND_DELAY_SECONDS <= 4.0:
-    SEND_DELAY_SECONDS = 0.3
+if not 0.6 <= SEND_DELAY_SECONDS <= 4.0:
+    SEND_DELAY_SECONDS = 0.4
 
 # Maintain this comma/newline-separated list in Vercel whenever someone opts out.
 # Vercel's local filesystem is ephemeral, so this must not be stored in a local file.
@@ -248,21 +245,17 @@ def html_to_text(value):
 # MESSAGE BUILDER
 # =========================================================
 def add_opt_out_footer(body, is_html, sender_email):
-    """Do not append a visible STOP paragraph to the message body.
-
-    A List-Unsubscribe mailto header is added by build_message. This is not
-    one-click unsubscribe: monitor the sender mailbox for unsubscribe requests
-    and add those addresses to SUPPRESSED_EMAILS before sending again.
-    """
+    """Do not append a visible footer to the message body."""
     return body
 
 
 def build_message(gmail, sender_name, recipient, subject, body, is_html):
-    body_with_footer = add_opt_out_footer(body, is_html, gmail)
+    # Keep the message body exactly as composed; opt-out is advertised via header.
+    body_without_footer = add_opt_out_footer(body, is_html, gmail)
 
     if is_html:
         safe_html = bleach.clean(
-            body_with_footer,
+            body_without_footer,
             tags=ALLOWED_HTML_TAGS,
             attributes=ALLOWED_HTML_ATTRIBUTES,
             protocols={"http", "https", "mailto"},
@@ -272,16 +265,14 @@ def build_message(gmail, sender_name, recipient, subject, body, is_html):
         message.attach(MIMEText(html_to_text(safe_html), "plain", "utf-8"))
         message.attach(MIMEText(safe_html, "html", "utf-8"))
     else:
-        message = MIMEText(body_with_footer, "plain", "utf-8")
+        message = MIMEText(body_without_footer, "plain", "utf-8")
 
     message["Subject"] = clean_header(subject, 250)
     message["From"] = formataddr((clean_header(sender_name, 120), gmail))
     message["To"] = recipient
     message["Reply-To"] = gmail
-    # Mail clients may expose this as an unsubscribe action.
-    # The sender mailbox must be monitored and opt-outs suppressed manually.
-    unsubscribe_subject = quote("unsubscribe")
-    message["List-Unsubscribe"] = f"<mailto:{gmail}?subject={unsubscribe_subject}>"
+    # Mail-client unsubscribe affordance. This is mailto-based, not RFC 8058 one-click.
+    message["List-Unsubscribe"] = f"<mailto:{gmail}?subject=unsubscribe>"
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid()
     return message
