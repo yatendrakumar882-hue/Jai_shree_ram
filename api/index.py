@@ -63,15 +63,17 @@ SMTP_PORT = 465
 SMTP_TIMEOUT = 20
 MAX_RECIPIENTS = 25
 
-# A modestly faster pace than the previous 0.4-second default.
-# Keep the 0.4-second floor to avoid aggressive bursts on a consumer Gmail account.
+# Conservative low-volume pacing for explicitly opted-in recipients.
+# This is a short pause, not a guarantee of delivery speed or Inbox placement.
+# Do not remove pacing or add parallel SMTP workers to a consumer Gmail account.
 try:
-    SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "0.4"))
+    SEND_DELAY_SECONDS = float(os.environ.get("SEND_DELAY_SECONDS", "0.3"))
 except (TypeError, ValueError):
-    SEND_DELAY_SECONDS = 0.4
+    SEND_DELAY_SECONDS = 0.3
 
-if not 0.6 <= SEND_DELAY_SECONDS <= 4.0:
-    SEND_DELAY_SECONDS = 0.4
+# Keep a small pause between individual messages and reject unsafe values.
+if not 0.3 <= SEND_DELAY_SECONDS <= 4.0:
+    SEND_DELAY_SECONDS = 0.3
 
 # Maintain this comma/newline-separated list in Vercel whenever someone opts out.
 # Vercel's local filesystem is ephemeral, so this must not be stored in a local file.
