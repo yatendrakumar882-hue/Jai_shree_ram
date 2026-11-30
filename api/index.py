@@ -47,7 +47,7 @@ SMTP_PORT = 465
 SMTP_TIMEOUT = 25
 
 MAX_RECIPIENTS = 25
-MAX_PARALLEL_SENDS = 2  # Exactly two independent SMTP sessions per batch
+MAX_PARALLEL_SENDS = 6  # Exactly two independent SMTP sessions per batch
 MAX_BODY_LENGTH = 50000
 MAX_SUBJECT_LENGTH = 200
 
