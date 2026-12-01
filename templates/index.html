@@ -433,7 +433,7 @@ textarea {
 
                 <button type="button" class="btn btn-secondary"
                         id="stopBtn" disabled>
-                    Stop UI Updates
+                    Stop Sending
                 </button>
 
                 <button type="button" class="btn btn-clear" id="clearBtn">
@@ -541,6 +541,8 @@ const sendMessage = document.getElementById("sendMessage");
 
 let stopUiUpdates = false;
 let sending = false;
+let activeJobId = null;
+let stopRequested = false;
 
 let accepted = 0;
 let failed = 0;
@@ -633,11 +635,30 @@ document.getElementById("togglePassword").addEventListener("click", () => {
     password.type = password.type === "password" ? "text" : "password";
 });
 
-stopBtn.addEventListener("click", () => {
-    stopUiUpdates = true;
+stopBtn.addEventListener("click", async () => {
+    if (!sending || !activeJobId || stopRequested) return;
+    stopRequested = true;
     stopBtn.disabled = true;
     sendMessage.textContent =
-        "UI updates stopped. The server may continue processing the current request.";
+        "Stop requested. The current pair may finish; waiting for server confirmation before enabling Send All.";
+    try {
+        const stopData = new FormData();
+        stopData.set("job_id", activeJobId);
+        stopData.set("csrf_token", form.querySelector('[name="csrf_token"]').value);
+        const stopResponse = await fetch("/stop", {
+            method: "POST", body: stopData, credentials: "same-origin", cache: "no-store"
+        });
+        const result = await stopResponse.json();
+        if (!stopResponse.ok || !result.ok) {
+            sendMessage.textContent = result.error ||
+                "Stop could not be confirmed. Keep waiting; do not start another batch yet.";
+            return;
+        }
+        sendMessage.textContent = result.message || "Stop requested. Waiting for current pair to finish.";
+    } catch (error) {
+        sendMessage.textContent =
+            "Could not confirm stop. Keep waiting for the current send to finish.";
+    }
 });
 
 clearBtn.addEventListener("click", () => {
@@ -696,7 +717,9 @@ function handleEvent(data) {
         accepted = data.accepted || 0; failed = data.failed || 0;
         suppressed = data.suppressed || 0; updateStats();
         document.getElementById("statusPill").textContent = data.stopped ? "Stopped" : "Completed";
-        sendMessage.textContent = "Completed. SMTP Accepted: " + accepted + " | Failed: " + failed + ". Inbox placement is not confirmed.";
+        sendMessage.textContent = data.user_cancelled
+            ? "Stopped. Current pair finished; no further batch was started. SMTP Accepted: " + accepted + " | Failed: " + failed + "."
+            : "Completed. SMTP Accepted: " + accepted + " | Failed: " + failed + ". Inbox placement is not confirmed.";
     }
 }
 
@@ -723,6 +746,10 @@ form.addEventListener("submit", async event => {
 
     sending = true;
     stopUiUpdates = false;
+    stopRequested = false;
+    activeJobId = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID().replace(/-/g, "")
+        : (Date.now().toString(36) + Math.random().toString(36).slice(2));
     accepted = 0;
     failed = 0;
     suppressed = 0;
@@ -737,6 +764,7 @@ form.addEventListener("submit", async event => {
     try {
         const formData = new FormData(form);
         formData.set("recipients", addresses.join("\n"));
+        formData.set("job_id", activeJobId);
         const response = await fetch("/send", {
             method: "POST", body: formData,
             credentials: "same-origin", cache: "no-store"
@@ -789,6 +817,8 @@ form.addEventListener("submit", async event => {
         if (!stopUiUpdates) addResult("Batch", "failed", error.message);
     } finally {
         sending = false;
+        activeJobId = null;
+        stopRequested = false;
         sendBtn.disabled = false;
         stopBtn.disabled = true;
     }
