@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Secure Mail Console</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=3">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4">
 </head>
 <body>
 
@@ -418,33 +418,19 @@ $("clearBtn").addEventListener("click", () => {
 });
 
 
-/* STOP UI UPDATES
- * This stops only the browser's progress stream.
- * It does not cancel SMTP work already running on the server.
- * Re-sending the same recipients immediately can create duplicates.
- */
+/* STOP UI UPDATES */
 
 $("stopBtn").addEventListener("click", () => {
-    const controller = activeController;
+    if (activeController && isBusy) {
+        activeController.abort();
 
-    if (!controller || !isBusy) return;
+        setLiveStatus("Updates stopped", "warning");
 
-    // Detach this request first so its finally block cannot unlock
-    // or change the state of a newer batch started by the user.
-    activeController = null;
-
-    // Abort the browser-side fetch immediately.
-    controller.abort();
-
-    // Unlock Send All synchronously, without waiting for fetch cleanup.
-    setBusy(false);
-
-    setLiveStatus("Updates stopped", "warning");
-
-    setStatus(
-        "Progress updates stopped. Server-side sending may continue. Check Gmail Sent and do not resend the same recipients until you know which messages were accepted.",
-        "warning"
-    );
+        setStatus(
+            "Browser updates stopped. Server processing may continue. Check Gmail Sent before retrying.",
+            "warning"
+        );
+    }
 });
 
 
@@ -562,8 +548,7 @@ $("mailForm").addEventListener("submit", async event => {
         consent: true
     };
 
-    const thisController = new AbortController();
-    activeController = thisController;
+    activeController = new AbortController();
 
     setBusy(true);
 
@@ -590,7 +575,7 @@ $("mailForm").addEventListener("submit", async event => {
             },
 
             body: JSON.stringify(payload),
-            signal: thisController.signal
+            signal: activeController.signal
         });
 
         if (!response.ok) {
@@ -708,11 +693,8 @@ $("mailForm").addEventListener("submit", async event => {
         }
 
     } finally {
-        // An older stopped request must never unlock a newer active batch.
-        if (activeController === thisController) {
-            activeController = null;
-            setBusy(false);
-        }
+        setBusy(false);
+        activeController = null;
 
         // Do not clear App Password or other form details.
         // All fields remain editable and retain the latest values.
