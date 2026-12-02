@@ -90,9 +90,8 @@ MAX_RECIPIENTS = 25
 MAX_SUBJECT_LENGTH = 200
 MAX_BODY_LENGTH = 30000
 
-# Inbox-focused conservative pacing:
-# one SMTP connection, one recipient at a time, 0.5 seconds minimum between messages.
-# This avoids bursts; it does NOT guarantee Inbox placement.
+# Conservative pacing for predictable SMTP operation.
+# Pacing does not control Gmail's spam classification or guarantee Inbox placement.
 MIN_SEND_INTERVAL = 0.5
 
 
@@ -280,23 +279,41 @@ def build_message(recipient, gmail, sender_name, subject, body, is_html):
     message["Subject"] = personalized_subject
     message["From"] = formataddr((clean_header(sender_name, 80), gmail)) if sender_name else gmail
     message["To"] = recipient
+    # Replies and opt-out requests go to the authenticated sender.
+    message["Reply-To"] = gmail
+    message["List-Unsubscribe"] = f"<mailto:{gmail}?subject=Unsubscribe>"
     message["Date"] = datetime.now(timezone.utc).strftime(
         "%a, %d %b %Y %H:%M:%S +0000"
     )
     message["Message-ID"] = make_msgid()
 
+    # Provide a clear opt-out instruction in both MIME alternatives.
+    # The sender must honor these requests and suppress the address in future sends.
+    unsubscribe_text = (
+        "\n\nTo stop receiving these emails, reply to this message with "
+        "the word UNSUBSCRIBE."
+    )
+    unsubscribe_html = (
+        '<p style="font-size:12px;color:#666">To stop receiving these emails, '
+        f'<a href="mailto:{html.escape(gmail)}?subject=Unsubscribe">unsubscribe</a>.</p>'
+    )
+
     if is_html:
         plain_text = html_to_plain_text(personalized_body)
         if not plain_text:
             raise ValueError("HTML message must contain readable text.")
-        message.set_content(plain_text, subtype="plain", charset="utf-8")
+        message.set_content(plain_text + unsubscribe_text, subtype="plain", charset="utf-8")
         message.add_alternative(
-            personalized_body,
+            personalized_body + unsubscribe_html,
             subtype="html",
             charset="utf-8",
         )
     else:
-        message.set_content(personalized_body, subtype="plain", charset="utf-8")
+        message.set_content(
+            personalized_body + unsubscribe_text,
+            subtype="plain",
+            charset="utf-8",
+        )
 
     return message
 
@@ -632,7 +649,8 @@ def send_batch():
                 "stopped": stopped,
                 "message": (
                     "Gmail SMTP accepted the listed messages. "
-                    "This does not confirm Inbox placement."
+                    "This does not confirm Inbox placement. Honor all unsubscribe requests "
+                    "and do not send to opted-out recipients again."
                 ),
                 "stop_reason": (
                     "Temporary Gmail rejection. Do not retry for at least 10 minutes; review the error and Gmail Sent first."
