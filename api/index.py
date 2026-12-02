@@ -91,9 +91,9 @@ MAX_SUBJECT_LENGTH = 200
 MAX_BODY_LENGTH = 30000
 
 # Inbox-focused conservative pacing:
-# one SMTP connection, one recipient at a time, 0.1 seconds between messages.
+# one SMTP connection, one recipient at a time, 0.5 seconds minimum between messages.
 # This avoids bursts; it does NOT guarantee Inbox placement.
-MIN_SEND_INTERVAL = 0.0
+MIN_SEND_INTERVAL = 0.5
 
 
 # ============================================================
