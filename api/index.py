@@ -287,33 +287,20 @@ def build_message(recipient, gmail, sender_name, subject, body, is_html):
     )
     message["Message-ID"] = make_msgid()
 
-    # Provide a clear opt-out instruction in both MIME alternatives.
-    # The sender must honor these requests and suppress the address in future sends.
-    unsubscribe_text = (
-        "\n\nTo stop receiving these emails, reply to this message with "
-        "the word UNSUBSCRIBE."
-    )
-    unsubscribe_html = (
-        '<p style="font-size:12px;color:#666">To stop receiving these emails, '
-        f'<a href="mailto:{html.escape(gmail)}?subject=Unsubscribe">unsubscribe</a>.</p>'
-    )
-
+    # Keep the opt-out mechanism in the List-Unsubscribe header, but do not
+    # append a visible footer or link to the user's message content.
     if is_html:
         plain_text = html_to_plain_text(personalized_body)
         if not plain_text:
             raise ValueError("HTML message must contain readable text.")
-        message.set_content(plain_text + unsubscribe_text, subtype="plain", charset="utf-8")
+        message.set_content(plain_text, subtype="plain", charset="utf-8")
         message.add_alternative(
-            personalized_body + unsubscribe_html,
+            personalized_body,
             subtype="html",
             charset="utf-8",
         )
     else:
-        message.set_content(
-            personalized_body + unsubscribe_text,
-            subtype="plain",
-            charset="utf-8",
-        )
+        message.set_content(personalized_body, subtype="plain", charset="utf-8")
 
     return message
 
