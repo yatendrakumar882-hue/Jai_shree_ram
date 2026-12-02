@@ -92,7 +92,7 @@ MAX_BODY_LENGTH = 30000
 
 # Conservative pacing for predictable SMTP operation.
 # Pacing does not control Gmail's spam classification or guarantee Inbox placement.
-MIN_SEND_INTERVAL = 0.2
+MIN_SEND_INTERVAL = 0.5
 # ============================================================
 # EMAIL VALIDATION / HELPERS
 # ============================================================
