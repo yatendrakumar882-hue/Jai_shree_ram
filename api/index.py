@@ -426,6 +426,12 @@ def health():
         "max_recipients": MAX_RECIPIENTS,
         "smtp_connections_per_batch": 1,
         "seconds_between_messages": MIN_SEND_INTERVAL,
+        "theoretical_max_messages_per_second": round(1 / MIN_SEND_INTERVAL, 2),
+        "delivery_status_note": (
+            "SMTP accepted means the receiving server accepted the message; "
+            "it does not confirm Inbox or Primary placement."
+        ),
+        "opt_out_header_enabled": True,
     })
 
 
@@ -626,6 +632,10 @@ def send_batch():
                     break
 
             pending = total - sent - failed - uncertain
+            logger.info(
+                "Batch finished: total=%d smtp_accepted=%d failed=%d uncertain=%d pending=%d stopped=%s",
+                total, sent, failed, uncertain, pending, stopped
+            )
             yield make_event({
                 "event": "complete",
                 "sent": sent,
@@ -635,9 +645,8 @@ def send_batch():
                 "total": total,
                 "stopped": stopped,
                 "message": (
-                    "Gmail SMTP accepted the listed messages. "
-                    "This does not confirm Inbox placement. Honor all unsubscribe requests "
-                    "and do not send to opted-out recipients again."
+                    "Gmail SMTP accepted the listed messages; Inbox/Primary placement is not confirmed. "
+                    "Honor every unsubscribe request and suppress opted-out recipients from future sends."
                 ),
                 "stop_reason": (
                     "Temporary Gmail rejection. Do not retry for at least 10 minutes; review the error and Gmail Sent first."
