@@ -100,6 +100,14 @@ input:focus, textarea:focus { border-color: #8297ff; box-shadow: 0 0 0 2px rgba(
 .format-btn.active { border-color: #3658e8; background: #3658e8; color: #fff; }
 .message-body { height: 128px; min-height: 90px; resize: vertical; margin-bottom: 9px; }
 .placeholder-help { margin: 0 0 13px; color: #8090b0; font-size: 9px; line-height: 1.6; overflow-wrap: anywhere; }
+.template-tools { margin: 0 0 12px; padding: 11px; border: 1px solid #e3e9f4; border-radius: 11px; background: #f8faff; }
+.template-tools label { display: block; margin: 0 0 6px; color: #172744; font-size: 10px; font-weight: 800; }
+.template-tools select { width: 100%; height: 34px; margin: 0 0 9px; padding: 7px 9px; border: 1px solid #d9e2f0; border-radius: 8px; background: #fff; color: #172b4d; font: inherit; font-size: 11px; }
+.smart-reply-title { margin: 2px 0 7px; color: #7183a5; font-size: 9px; font-weight: 800; letter-spacing: .04em; }
+.smart-replies { display: flex; flex-wrap: wrap; gap: 6px; }
+.smart-reply-chip { border: 1px solid #dce4f1; border-radius: 999px; padding: 6px 9px; background: #fff; color: #3652a3; font-size: 9px; font-weight: 750; cursor: pointer; }
+.smart-reply-chip:hover { border-color: #8297ff; background: #eef2ff; }
+
 .consent-row { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; color: #182743; font-size: 10px; line-height: 1.4; font-weight: 800; cursor: pointer; }
 .consent-row input { width: 13px; height: 13px; margin: 0; accent-color: #3658e8; }
 .permission-note { margin: 0 0 13px; color: #8190ad; font-size: 9px; line-height: 1.5; }
@@ -228,6 +236,21 @@ input:focus, textarea:focus { border-color: #8297ff; box-shadow: 0 0 0 2px rgba(
                 <textarea id="body" class="message-body"
                           placeholder="Write your message here..."
                           maxlength="30000" required></textarea>
+
+                <div class="template-tools">
+                    <label for="templatePreset">Template starter</label>
+                    <select id="templatePreset">
+                        <option value="">Choose a starter (optional)</option>
+                        <option value="general">General update</option>
+                        <option value="invitation">Invitation</option>
+                        <option value="thankyou">Thank-you</option>
+                        <option value="followup">Follow-up</option>
+                        <option value="confirmation">Confirmation</option>
+                        <option value="service">Customer service update</option>
+                    </select>
+                    <div class="smart-reply-title">SMART REPLY SUGGESTIONS</div>
+                    <div class="smart-replies" id="smartReplies" aria-live="polite"></div>
+                </div>
 
                 <div class="placeholder-help">
                     Placeholders:
@@ -532,6 +555,76 @@ $("togglePassword").addEventListener("click", () => {
 });
 
 
+/* TEMPLATE STARTERS + CONTEXTUAL SMART REPLIES */
+const TEMPLATE_LIBRARY = {
+    general: {
+        subject: "A quick update",
+        body: "Hi {{name}},\n\nI wanted to share a brief update with you.\n\n[Add your relevant update here.]\n\nThank you,\n{{sender_name}}",
+        replies: [["Thanks for the update", "Thank you for the update. I appreciate you keeping me informed."], ["Need more details", "Could you please share a little more detail when convenient?"], ["Offer assistance", "Please let me know if I can help with anything."]]
+    },
+    invitation: {
+        subject: "You're invited",
+        body: "Hi {{name}},\n\nI'd like to invite you to [event name] on [date] at [time].\n\nPlease let me know if you would like to attend.\n\nBest,\n{{sender_name}}",
+        replies: [["Accept invitation", "Thank you for the invitation. I'd be happy to attend."], ["Ask for details", "Thank you for inviting me. Could you share the event details?"], ["Decline politely", "Thank you for thinking of me. Unfortunately, I won't be able to attend."]]
+    },
+    thankyou: {
+        subject: "Thank you",
+        body: "Hi {{name}},\n\nThank you for [specific reason]. I appreciate your time and support.\n\nBest regards,\n{{sender_name}}",
+        replies: [["You're welcome", "You're very welcome. Happy to help."], ["Appreciate it", "I appreciate your kind words. Thank you."], ["Follow up", "Please feel free to reach out if anything else is needed."]]
+    },
+    followup: {
+        subject: "Following up",
+        body: "Hi {{name}},\n\nI'm following up on [specific topic] from [date/context]. When you have a moment, could you let me know the current status?\n\nThank you,\n{{sender_name}}",
+        replies: [["Share an update", "Thanks for following up. Here's the latest update: [add update]."], ["Need more time", "Thanks for checking in. I need a little more time and will follow up by [date]."], ["Close the loop", "Thanks for following up. This is now resolved."]]
+    },
+    confirmation: {
+        subject: "Confirmation",
+        body: "Hi {{name}},\n\nThis is to confirm [appointment/order/arrangement] for [date and time].\n\nPlease reply if any details need to be corrected.\n\nRegards,\n{{sender_name}}",
+        replies: [["Confirmed", "Thank you. I confirm the details as shared."], ["Request a change", "Thank you for the confirmation. Could we please change [detail] to [new detail]?"], ["Ask a question", "Thanks for confirming. I have one question about [detail]."]]
+    },
+    service: {
+        subject: "Update about your request",
+        body: "Hi {{name}},\n\nHere's an update about your [request/order/service]: [insert accurate status].\n\nIf you need help, please reply to this email.\n\nRegards,\n{{sender_name}}",
+        replies: [["Issue resolved", "Thank you for the update. My issue is resolved."], ["Still need help", "Thank you. I still need assistance with [specific issue]."], ["Request status", "Could you please share the expected completion date?"]]
+    }
+};
+
+function renderSmartReplies(preset) {
+    const container = $("smartReplies");
+    const items = TEMPLATE_LIBRARY[preset]?.replies || [
+        ["Thank you", "Thank you for your message."],
+        ["Acknowledge", "I appreciate the update."],
+        ["Offer help", "Please let me know if you have any questions."]
+    ];
+    container.replaceChildren();
+    items.forEach(([label, reply]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "smart-reply-chip";
+        button.textContent = label;
+        button.addEventListener("click", () => {
+            const current = $("body").value.trim();
+            $("body").value = current ? current + "\n\n" + reply : reply;
+            $("body").focus();
+        });
+        container.appendChild(button);
+    });
+}
+
+$("templatePreset").addEventListener("change", () => {
+    const key = $("templatePreset").value;
+    const item = TEMPLATE_LIBRARY[key];
+    if (item) {
+        $("subject").value = item.subject;
+        $("body").value = item.body;
+        renderSmartReplies(key);
+        setStatus("Template loaded. Replace bracketed placeholders with accurate details before sending.");
+    } else {
+        renderSmartReplies("");
+    }
+});
+renderSmartReplies("");
+
 /* CLEAR ALL */
 
 $("clearBtn").addEventListener("click", () => {
@@ -545,6 +638,8 @@ $("clearBtn").addEventListener("click", () => {
 
     $("mailForm").reset();
     $("recipients").value = "";
+    $("templatePreset").value = "";
+    renderSmartReplies("");
 
     $("app_password").type = "password";
     $("togglePassword").textContent = "◉";
