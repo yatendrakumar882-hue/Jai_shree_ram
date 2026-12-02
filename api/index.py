@@ -92,9 +92,7 @@ MAX_BODY_LENGTH = 30000
 
 # Conservative pacing for predictable SMTP operation.
 # Pacing does not control Gmail's spam classification or guarantee Inbox placement.
-MIN_SEND_INTERVAL = 0.1
-
-
+MIN_SEND_INTERVAL = 0.5
 # ============================================================
 # EMAIL VALIDATION / HELPERS
 # ============================================================
@@ -428,8 +426,7 @@ def health():
         "seconds_between_messages": MIN_SEND_INTERVAL,
         "theoretical_max_messages_per_second": round(1 / MIN_SEND_INTERVAL, 2),
         "delivery_status_note": (
-            "SMTP accepted means the receiving server accepted the message; "
-            "it does not confirm Inbox or Primary placement."
+            "SMTP acceptance does not confirm Inbox or Primary placement."
         ),
         "opt_out_header_enabled": True,
     })
@@ -632,10 +629,6 @@ def send_batch():
                     break
 
             pending = total - sent - failed - uncertain
-            logger.info(
-                "Batch finished: total=%d smtp_accepted=%d failed=%d uncertain=%d pending=%d stopped=%s",
-                total, sent, failed, uncertain, pending, stopped
-            )
             yield make_event({
                 "event": "complete",
                 "sent": sent,
